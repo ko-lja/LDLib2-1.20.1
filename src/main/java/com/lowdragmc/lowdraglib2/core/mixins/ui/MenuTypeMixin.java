@@ -39,7 +39,8 @@ public abstract class MenuTypeMixin<T extends AbstractContainerMenu> {
         if (this.constructor instanceof IContainerFactory) {
             MinecraftForge.EVENT_BUS.post(new ContainerMenuEvent.Create(playerInventory.player, menu));
         }
-        if (menu instanceof IModularUIHolder holder) {
+        // every menu is a holder, though only ones that have a modular ui should read this data
+        if (menu instanceof IModularUIHolder holder && holder.hasModularUI()) {
             if (extraData.readBoolean()) {
                 holder.readInitialData(extraData);
             } else if (holder.getSyncManager() != null) {

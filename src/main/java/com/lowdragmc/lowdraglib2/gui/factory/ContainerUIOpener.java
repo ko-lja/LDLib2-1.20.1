@@ -59,7 +59,7 @@ public final class ContainerUIOpener {
             if (state.menu == null) return;
             MinecraftForge.EVENT_BUS.post(new ContainerMenuEvent.Create(player, state.menu));
             clientDataWriter.accept(state.menu, buffer);
-            if (state.menu instanceof IModularUIHolder holder) {
+            if (state.menu instanceof IModularUIHolder holder && holder.hasModularUI()) {
                 var initialData = new FriendlyByteBuf(Unpooled.buffer());
                 holder.writeInitialData(initialData);
                 var inline = buffer.readableBytes() + initialData.readableBytes() < OPEN_SCREEN_DATA_LIMIT;
