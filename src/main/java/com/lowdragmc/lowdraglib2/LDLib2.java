@@ -9,6 +9,7 @@ import net.minecraftforge.fml.common.Mod;
 import com.lowdragmc.lowdraglib2.CommonListeners.ModCreativeModeTab;
 import com.lowdragmc.lowdraglib2.core.mixins.MixinPluginShared;
 import com.lowdragmc.lowdraglib2.client.ClientProxy;
+import com.lowdragmc.lowdraglib2.utils.AssetMounts;
 import com.google.gson.GsonBuilder;
 import com.google.gson.Gson;
 import org.slf4j.LoggerFactory;
@@ -32,6 +33,7 @@ public class LDLib2 {
 
     public LDLib2(FMLJavaModLoadingContext ctx) {
         LDLib2.init();
+        AssetMounts.init();
         var bus = ctx.getModEventBus();
         new CommonProxy(bus);
         if (FMLEnvironment.dist == Dist.CLIENT) {
