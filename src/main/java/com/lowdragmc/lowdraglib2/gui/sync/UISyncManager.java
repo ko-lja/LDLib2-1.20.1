@@ -133,10 +133,13 @@ public class UISyncManager {
                 try {
                     syncValue.readSyncData(buf);
                 } catch (Exception e) {
-                    LDLib2.LOGGER.warn("Note: This is an unexpected behavior, may be attacks by {}", modularUI.player, e);
+                    LDLib2.LOGGER.warn("Note: This is an unexpected behavior, may be attacks by {}. Dropping the remaining {} entries after sync value {} ({})",
+                            modularUI.player, size - i - 1, id, syncValue.syncValueHolder.managedKey.getName(), e);
+                    return;
                 }
             } else {
-                LDLib2.LOGGER.warn("Received sync data for unknown sync value with id {}", id);
+                LDLib2.LOGGER.warn("Received sync data for unknown sync value with id {}, dropping the remaining {} entries", id, size - i - 1);
+                return;
             }
         }
     }

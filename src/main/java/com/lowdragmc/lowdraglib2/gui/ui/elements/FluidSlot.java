@@ -47,8 +47,9 @@ import net.minecraft.MethodsReturnNonnullByDefault;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.FluidUtil;
@@ -308,42 +309,38 @@ public class FluidSlot extends BindableUIElement<FluidStack> {
         var handler = FluidUtil.getFluidHandler(carried);
         if (!handler.isPresent()) return;
         int maxAttempts = isShiftKeyDown ? carried.getCount() : 1;
-        var initialFluid = boundHandler.getFluidInTank(tankIndex);
+        var initialFluid = boundHandler.getFluidInTank(tankIndex).copy();
         if (allowClickFilled && initialFluid.getAmount() > 0) {
             var performedFill = false;
+            var collected = ItemStack.EMPTY;
             for (int i = 0; i < maxAttempts; i++) {
                 var result = FluidUtil.tryFillContainer(carried, boundHandler, Integer.MAX_VALUE, null, false);
                 if (!result.isSuccess()) break;
-                ItemStack remainingStack = FluidUtil.tryFillContainer(carried, boundHandler, Integer.MAX_VALUE, null, true).getResult();
+                var filledContainer = FluidUtil.tryFillContainer(carried, boundHandler, Integer.MAX_VALUE, null, true).getResult();
                 carried.shrink(1);
                 performedFill = true;
-                if (!remainingStack.isEmpty() && !player.addItem(remainingStack)) {
-                    Block.popResource(player.level(), player.getOnPos(), remainingStack);
-                    break;
-                }
+                collected = collectContainer(player, collected, filledContainer);
             }
             if (performedFill) {
                 SoundEvent soundevent = FluidHelper.getFillSound(initialFluid);
                 if (soundevent != null) {
                     player.level().playSound(null, player.position().x, player.position().y + 0.5, player.position().z, soundevent, SoundSource.BLOCKS, 1.0F, 1.0F);
                 }
-                menu.setCarried(carried);
+                returnContainer(menu, player, carried, collected);
                 return;
             }
         }
 
         if (allowClickDrained) {
             var performedEmptying = false;
+            var collected = ItemStack.EMPTY;
             for (int i = 0; i < maxAttempts; i++) {
                 var result = FluidUtil.tryEmptyContainer(carried, boundHandler, Integer.MAX_VALUE, null, false);
                 if (!result.isSuccess()) break;
-                ItemStack remainingStack = FluidUtil.tryEmptyContainer(carried, boundHandler, Integer.MAX_VALUE, null, true).getResult();
+                var emptiedContainer = FluidUtil.tryEmptyContainer(carried, boundHandler, Integer.MAX_VALUE, null, true).getResult();
                 carried.shrink(1);
                 performedEmptying = true;
-                if (!remainingStack.isEmpty() && !player.getInventory().add(remainingStack)) {
-                    Block.popResource(player.level(), player.getOnPos(), remainingStack);
-                    break;
-                }
+                collected = collectContainer(player, collected, emptiedContainer);
             }
             var filledFluid = boundHandler.getFluidInTank(tankIndex);
             if (performedEmptying) {
@@ -351,7 +348,33 @@ public class FluidSlot extends BindableUIElement<FluidStack> {
                 if (soundevent != null) {
                     player.level().playSound(null, player.position().x, player.position().y + 0.5, player.position().z, soundevent, SoundSource.BLOCKS, 1.0F, 1.0F);
                 }
-                menu.setCarried(carried);
+                returnContainer(menu, player, carried, collected);
+            }
+        }
+    }
+
+    private static ItemStack collectContainer(Player player, ItemStack collected, ItemStack produced) {
+        if (produced.isEmpty()) return collected;
+        if (collected.isEmpty()) return produced.copy();
+        if (ItemStack.isSameItemSameTags(collected, produced)) {
+            if (collected.getCount() + produced.getCount() <= collected.getMaxStackSize()) {
+                collected.grow(produced.getCount());
+            } else {
+                player.getInventory().placeItemBackInInventory(produced);
+            }
+            return collected;
+        }
+        player.getInventory().placeItemBackInInventory(collected);
+        return produced.copy();
+    }
+
+    private static void returnContainer(AbstractContainerMenu menu, Player player, ItemStack carried, ItemStack collected) {
+        if (carried.isEmpty()) {
+            menu.setCarried(collected);
+        } else {
+            menu.setCarried(carried);
+            if (!collected.isEmpty()) {
+                player.getInventory().placeItemBackInInventory(collected);
             }
         }
     }
@@ -389,12 +412,12 @@ public class FluidSlot extends BindableUIElement<FluidStack> {
             capacity = Math.max(capacity, fluidStack.getAmount());
             if (!fluidStack.isEmpty()) {
                 if (withFluidName) tooltips.add(FluidHelper.getDisplayName(fluidStack));
-                tooltips.add(Component.translatable("ldlib.fluid.amount", fluidStack.getAmount(), capacity).append(" " + FluidHelper.getUnit()));
+                tooltips.add(Component.translatable("ldlib.fluid.amount", "%,d".formatted(fluidStack.getAmount()), "%,d".formatted(capacity)).append(" " + FluidHelper.getUnit()));
                 tooltips.add(Component.translatable("ldlib.fluid.temperature", FluidHelper.getTemperature(fluidStack)));
                 tooltips.add(Component.translatable(FluidHelper.isLighterThanAir(fluidStack) ? "ldlib.fluid.state_gas" : "ldlib.fluid.state_liquid"));
             } else {
                 tooltips.add(Component.translatable("ldlib.fluid.empty"));
-                tooltips.add(Component.translatable("ldlib.fluid.amount", 0, capacity).append(" " + FluidHelper.getUnit()));
+                tooltips.add(Component.translatable("ldlib.fluid.amount", "0", "%,d".formatted(capacity)).append(" " + FluidHelper.getUnit()));
             }
         }
         tooltips.addAll(getStyle().tooltips().asList());
@@ -673,7 +696,7 @@ public class FluidSlot extends BindableUIElement<FluidStack> {
 
         public static void recipeSlot(FluidSlot fluidSlot, Supplier<Float> chance, IntSupplier amount, Supplier<Stream<FluidStack>> allPossibleFluids) {
             LDLibEMIPlugin.recipeSlot(fluidSlot, () ->
-                    new ListEmiIngredient(
+                    EmiIngredient.of(
                             allPossibleFluids.get().map(fluid -> EmiStack.of(fluid.getFluid(), fluid.getTag(), fluid.getAmount()))
                                     .map(e -> e.setChance(chance.get())).collect(Collectors.toList()), amount.getAsInt())
                             .setChance(chance.get()));

@@ -4,9 +4,11 @@ import com.lowdragmc.lowdraglib2.gui.sync.bindings.IDataConsumer;
 import com.lowdragmc.lowdraglib2.gui.sync.bindings.IDataProvider;
 import com.lowdragmc.lowdraglib2.gui.sync.bindings.impl.IPausable;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.integration.xei.emi.IModularUIEMIRecipeScreen;
 import com.lowdragmc.lowdraglib2.integration.xei.emi.ModularUIEMIWidget;
 import dev.emi.emi.screen.RecipeScreen;
 import dev.emi.emi.screen.WidgetGroup;
+import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -16,8 +18,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.util.List;
 
 @Mixin(RecipeScreen.class)
-public abstract class RecipeScreenMixin {
+public abstract class RecipeScreenMixin implements IModularUIEMIRecipeScreen {
     @Shadow(remap = false) private List<WidgetGroup> currentPage;
+
+    @Override
+    public @Nullable ModularUIEMIWidget ldlib2$getHoveredModularUIWidget(int mouseX, int mouseY) {
+        for (var group : currentPage) {
+            for (var widget : group.widgets) {
+                if (widget instanceof ModularUIEMIWidget modularUIWidget &&
+                        modularUIWidget.getBounds().contains(mouseX - group.x(), mouseY - group.y())) {
+                    return modularUIWidget;
+                }
+            }
+        }
+        return null;
+    }
 
     @Inject(method = "mouseClicked", at = @At(value = "HEAD"), cancellable = true)
     private void ldlib2$mouseClicked(double mouseX, double mouseY, int button, CallbackInfoReturnable<Boolean> cir) {

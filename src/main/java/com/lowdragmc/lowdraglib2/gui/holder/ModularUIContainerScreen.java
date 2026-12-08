@@ -42,6 +42,12 @@ public class ModularUIContainerScreen extends AbstractContainerScreen<ModularUIC
     }
 
     @Override
+    protected boolean hasClickedOutside(double mouseX, double mouseY, int guiLeft, int guiTop, int mouseButton) {
+        return super.hasClickedOutside(mouseX, mouseY, guiLeft, guiTop, mouseButton)
+                && !getMenu().getModularUI().getWidget().isHovered();
+    }
+
+    @Override
     public void onFilesDrop(List<Path> paths) {
         if (!getMenu().getModularUI().onFilesDrop(paths.stream().map(Path::toFile).toList())) {
             super.onFilesDrop(paths);

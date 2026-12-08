@@ -31,7 +31,7 @@ import com.lowdragmc.lowdraglib2.utils.XmlUtils;
 import dev.emi.emi.api.stack.EmiStack;
 import dev.emi.emi.api.stack.EmiStackInteraction;
 import dev.emi.emi.api.stack.ItemEmiStack;
-import dev.emi.emi.api.stack.ListEmiIngredient;
+import dev.emi.emi.api.stack.EmiIngredient;
 import lombok.Getter;
 import me.shedaniel.rei.api.common.entry.type.VanillaEntryTypes;
 import me.shedaniel.rei.api.common.util.EntryIngredients;
@@ -642,7 +642,7 @@ public class ItemSlot extends BindableUIElement<ItemStack> {
 
         public static void recipeSlot(ItemSlot itemSlot, Supplier<Float> chance, IntSupplier amount, Supplier<Stream<ItemStack>> allPossibleItems) {
             LDLibEMIPlugin.recipeSlot(itemSlot, () ->
-                    new ListEmiIngredient(
+                    EmiIngredient.of(
                             allPossibleItems.get().map(EmiStack::of)
                             .map(e -> e.setChance(chance.get())).collect(Collectors.toList()), amount.getAsInt())
                             .setChance(chance.get()));

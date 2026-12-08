@@ -1,6 +1,7 @@
 package com.lowdragmc.lowdraglib2.integration.xei.emi;
 
 import com.lowdragmc.lowdraglib2.gui.holder.IModularUIHolder;
+import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvent;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEventDispatcher;
 import com.lowdragmc.lowdraglib2.integration.xei.emi.handler.EMIDragDropHandler;
@@ -13,6 +14,7 @@ import dev.emi.emi.api.widget.Bounds;
 import lombok.experimental.UtilityClass;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.function.Consumer;
 
@@ -29,22 +31,36 @@ public final class ModularUIEMIHandlers {
     };
 
     public final static EmiStackProvider<Screen> STACK_PROVIDER = (screen, x, y) -> {
+        if (screen instanceof IModularUIEMIRecipeScreen recipeScreen) {
+            var widget = recipeScreen.ldlib2$getHoveredModularUIWidget(x, y);
+            if (widget == null) return EmiStackInteraction.EMPTY;
+            var mouse = widget.getWorldMouse(x, y);
+            var interaction = getStackAt(widget.modularUI.getLastHoveredElement(), mouse.x, mouse.y);
+            return interaction == null ? EmiStackInteraction.EMPTY : interaction;
+        }
         for (var child : screen.children()) {
             if (child instanceof IModularUIHolder holder && holder.getModularUI() != null) {
                 var lastHovered = holder.getModularUI().getLastHoveredElement();
                 if (lastHovered == null) return EmiStackInteraction.EMPTY;
-                var event = UIEvent.create(EMIUIEvents.STACK_PROVIDER);
-                event.target = lastHovered;
-                event.x = x;
-                event.y = y;
-                UIEventDispatcher.dispatchEvent(event);
-                if (event.customData instanceof EmiStackInteraction interaction) {
+                var interaction = getStackAt(lastHovered, x, y);
+                if (interaction != null) {
                     return interaction;
                 }
             }
         }
         return EmiStackInteraction.EMPTY;
     };
+
+    @Nullable
+    private static EmiStackInteraction getStackAt(@Nullable UIElement lastHovered, float x, float y) {
+        if (lastHovered == null) return null;
+        var event = UIEvent.create(EMIUIEvents.STACK_PROVIDER);
+        event.target = lastHovered;
+        event.x = x;
+        event.y = y;
+        UIEventDispatcher.dispatchEvent(event);
+        return event.customData instanceof EmiStackInteraction interaction ? interaction : null;
+    }
 
     public final static EmiDragDropHandler<Screen> DRAG_DROP_HANDLER = new EmiDragDropHandler<>() {
 
