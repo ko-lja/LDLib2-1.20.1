@@ -19,6 +19,12 @@ versionRange = "[47,)"
 ordering = "NONE"
 side = "BOTH"
 [[dependencies.${mod_id}]]
+modId = "kotlinforforge"
+mandatory = true
+versionRange = "[4.11,)"
+ordering = "NONE"
+side = "BOTH"
+[[dependencies.${mod_id}]]
 modId = "jei"
 mandatory = false
 versionRange = "${jei_version_range}"

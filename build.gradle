@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+
 plugins {
     id 'java-library'
     id 'eclipse'
@@ -121,6 +123,7 @@ tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 kotlin {
     jvmToolchain(17)
     compilerOptions {
+        apiVersion = KotlinVersion.KOTLIN_2_0
         freeCompilerArgs.add("-Xcontext-parameters")
         freeCompilerArgs.add("-Xwhen-guards")
     }
@@ -195,7 +198,7 @@ legacyForge {
     }
 }
 
-// Non-mod libraries (kotlin-stdlib, taffy) go on the game's legacy classpath in dev runs.
+// Non-mod libraries (taffy) go on the game's legacy classpath in dev runs.
 configurations.additionalRuntimeClasspath.extendsFrom configurations.libraries
 
 // Mods on maven are published in SRG names and have to be remapped to the dev mappings. MDG provides
@@ -242,16 +245,10 @@ dependencies {
         }
     }
 
-    libraries("org.jetbrains.kotlin:kotlin-stdlib:${kotlin_stdlib_version}") {
+    compileOnly("org.jetbrains.kotlin:kotlin-stdlib:${kotlin_stdlib_version}") {
         exclude group: "org.jetbrains", module: "annotations"
     }
-    // a bare range embeds the newest release, pre-releases included; prefer pins what the jar ships
-    jarJar(group: 'org.jetbrains.kotlin', name: 'kotlin-stdlib') {
-        version {
-            require "[${kotlin_stdlib_version},)"
-            prefer kotlin_stdlib_version
-        }
-    }
+    modLocalRuntime("curse.maven:kotlin-for-forge-351264:5402061")
 
     // JEI
     modCompileOnly("mezz.jei:jei-${minecraft_version}-common-api:${jei_version}") { transitive = false }
