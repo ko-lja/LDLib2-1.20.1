@@ -1,8 +1,6 @@
 package com.lowdragmc.lowdraglib2.gui.ui.rendering.batch;
 
 import com.lowdragmc.lowdraglib2.client.LDLibClientConfig;
-import com.lowdragmc.lowdraglib2.client.shader.LDLibRenderTypes;
-import com.lowdragmc.lowdraglib2.client.shader.LDLibShaders;
 import com.lowdragmc.lowdraglib2.core.mixins.accessor.ShaderInstanceAccessor;
 import com.lowdragmc.lowdraglib2.core.mixins.accessor.UniformAccessor;
 import com.lowdragmc.lowdraglib2.gui.ui.rendering.UIRenderProfiler;
@@ -23,6 +21,7 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import org.jetbrains.annotations.ApiStatus;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL32C;
 import org.lwjgl.system.MemoryUtil;
@@ -33,6 +32,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -45,6 +45,10 @@ import java.util.stream.IntStream;
  * immediate draw would have left. Anything else that touches the framebuffer, textures, or shaders is a
  * barrier: the recorded draws are replayed first, so everything still happens in the original order
  * wherever order can be observed. Replay reorders only draws whose pixel bounds do not intersect.
+ *
+ * <p>Barriers only see GL calls that go through {@link com.mojang.blaze3d.platform.GlStateManager} and the
+ * vanilla upload paths. 3D content therefore never records: scenes {@linkplain #suspend() suspend} recording
+ * while they draw, and a draw under a perspective projection goes straight through.
  */
 @ApiStatus.Internal
 @OnlyIn(Dist.CLIENT)
@@ -72,9 +76,7 @@ public final class UIDrawBatcher {
     private static final Saved SAVED = new Saved();
     private static final int[] BOUNDS = new int[4];
     private static final float[] WINDOW_BOUNDS = new float[4];
-    private static final float[] QUAD_WINDOW = new float[8];
-    private static final float[] QUAD_LOCAL = new float[8];
-    private static final float[] QUAD_BOUNDS = new float[4];
+    private static final View VIEW = new View();
     private static final String[] SAMPLERS = IntStream.range(0, 12).mapToObj(i -> "Sampler" + i).toArray(String[]::new);
 
     private record Key(RenderType type, int state) {
@@ -123,7 +125,8 @@ public final class UIDrawBatcher {
 
     /**
      * Replays what has been recorded and stops recording until the matching {@link #resume()}; for code that
-     * drives GL directly and must not be reordered against anything.
+     * drives GL directly and must not be reordered against anything. Outside LDLib, use
+     * {@link UIBatching#drawImmediately(Runnable)}.
      */
     public static void suspend() {
         barrier();
@@ -195,7 +198,8 @@ public final class UIDrawBatcher {
         var mode = drawState.mode();
         int vertexCount = drawState.vertexCount();
         if (!BatchableRenderTypes.isBatchable(type) || format != type.format() || mode != type.mode()
-                || offsetOf(format, DefaultVertexFormat.ELEMENT_POSITION) < 0 || !supported(mode, vertexCount)) {
+                || offsetOf(format, DefaultVertexFormat.ELEMENT_POSITION) < 0 || !supported(mode, vertexCount)
+                || !orthographic(RenderSystem.getProjectionMatrix())) {
             barrier();
             return false;
         }
@@ -221,7 +225,7 @@ public final class UIDrawBatcher {
                                int vertexCount) {
         long src = MemoryUtil.memAddress(mesh.vertexBuffer());
         int stride = format.getVertexSize();
-        var state = place(type, BatchState.capture(), src, format, vertexCount);
+        var state = place(type, BatchState.capture(), src, format, mode, vertexCount);
         if (state == null) return;
         var buffer = BUFFERS.computeIfAbsent(format, FormatBuffer::new);
         ensureCapacity();
@@ -237,6 +241,14 @@ public final class UIDrawBatcher {
         cmdVertices[count] = (buffer.arenaUsed - offset) / stride;
         PLANNER.add(keyId, BOUNDS[0], BOUNDS[1], BOUNDS[2], BOUNDS[3]);
         count++;
+    }
+
+    /**
+     * GUI drawing is orthographic. A perspective projection means 3D content inside the frame, which may rely on
+     * GL state the batcher cannot see, so it draws in order.
+     */
+    private static boolean orthographic(Matrix4f projection) {
+        return projection.m03() == 0 && projection.m13() == 0 && projection.m23() == 0 && projection.m33() == 1;
     }
 
     private static boolean supported(VertexFormat.Mode mode, int vertexCount) {
@@ -255,12 +267,23 @@ public final class UIDrawBatcher {
      * Returns {@code null} if nothing can be drawn.
      */
     private static BatchState place(RenderType type, BatchState state, long src, VertexFormat format,
-                                    int vertexCount) {
+                                    VertexFormat.Mode mode, int vertexCount) {
         int x0 = state.viewportX, y0 = state.viewportY;
         int x1 = x0 + state.viewportW, y1 = y0 + state.viewportH;
         var window = WINDOW_BOUNDS;
-        boolean known = (type == LDLibRenderTypes.sdfRect() && sdfBounds(state, src, format, vertexCount, window))
-                || vertexBounds(state, src, format, vertexCount, window);
+        var bounds = BatchableRenderTypes.bounds(type);
+        boolean known;
+        if (bounds == null) {
+            known = vertexBounds(state, src, format, vertexCount, window);
+        } else {
+            Arrays.fill(window, Float.NaN);
+            VIEW.set(state, src, format, mode, vertexCount);
+            try {
+                known = bounds.compute(VIEW, window) && store(window, window[0], window[1], window[2], window[3]);
+            } finally {
+                VIEW.clear();
+            }
+        }
         if (known) {
             x0 = Math.max(x0, (int) Math.floor(window[0]));
             y0 = Math.max(y0, (int) Math.floor(window[1]));
@@ -288,7 +311,7 @@ public final class UIDrawBatcher {
         return state;
     }
 
-    private static int offsetOf(VertexFormat format, VertexFormatElement element) {
+    static int offsetOf(VertexFormat format, VertexFormatElement element) {
         int offset = 0;
         for (var candidate : format.getElements()) {
             if (candidate == element) return offset;
@@ -335,55 +358,9 @@ public final class UIDrawBatcher {
         return store(out, wx0, wy0, wx1, wy1);
     }
 
-    /**
-     * Bounds of the pixels {@link LDLibRenderTypes#sdfRect()} quads can change, which leave out most of the margin
-     * each quad carries past its shape; see {@link SdfRectBounds}. {@code false} for anything it cannot vouch for.
-     */
-    private static boolean sdfBounds(BatchState state, long src, VertexFormat format, int vertexCount, float[] out) {
-        if (!state.affine || vertexCount % 4 != 0) return false;
-        int stride = format.getVertexSize();
-        int position = offsetOf(format, DefaultVertexFormat.ELEMENT_POSITION);
-        int local = offsetOf(format, DefaultVertexFormat.ELEMENT_UV0);
-        int radius = offsetOf(format, LDLibShaders.SDF_RADIUS);
-        int shape = offsetOf(format, LDLibShaders.SDF_SHAPE);
-        if (position < 0 || local < 0 || radius < 0 || shape < 0) return false;
-        var m = state.toWindow;
-        float[] quadWindow = QUAD_WINDOW, quadLocal = QUAD_LOCAL, quadBounds = QUAD_BOUNDS;
-        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
-        for (int q = 0; q < vertexCount / 4; q++) {
-            long first = src + (long) q * 4 * stride;
-            float r = MemoryUtil.memGetFloat(first + radius);
-            float halfW = MemoryUtil.memGetFloat(first + shape), halfH = MemoryUtil.memGetFloat(first + shape + 4);
-            float border = MemoryUtil.memGetFloat(first + shape + 8);
-            for (int k = 0; k < 4; k++) {
-                long v = first + (long) k * stride;
-                // flat attributes come from each triangle's provoking vertex, so all four must agree
-                for (int i = 0; i < 4; i++) {
-                    if (MemoryUtil.memGetFloat(v + radius + 4L * i) != r) return false;
-                }
-                if (MemoryUtil.memGetFloat(v + shape) != halfW || MemoryUtil.memGetFloat(v + shape + 4) != halfH
-                        || MemoryUtil.memGetFloat(v + shape + 8) != border) {
-                    return false;
-                }
-                float x = MemoryUtil.memGetFloat(v + position), y = MemoryUtil.memGetFloat(v + position + 4);
-                float z = MemoryUtil.memGetFloat(v + position + 8);
-                quadWindow[2 * k] = m.m00() * x + m.m10() * y + m.m20() * z + m.m30();
-                quadWindow[2 * k + 1] = m.m01() * x + m.m11() * y + m.m21() * z + m.m31();
-                quadLocal[2 * k] = MemoryUtil.memGetFloat(v + local);
-                quadLocal[2 * k + 1] = MemoryUtil.memGetFloat(v + local + 4);
-            }
-            if (!SdfRectBounds.quad(quadWindow, quadLocal, halfW, halfH, quadBounds)) return false;
-            minX = Math.min(minX, quadBounds[0]);
-            minY = Math.min(minY, quadBounds[1]);
-            maxX = Math.max(maxX, quadBounds[2]);
-            maxY = Math.max(maxY, quadBounds[3]);
-        }
-        return store(out, minX, minY, maxX, maxY);
-    }
-
     private static boolean store(float[] out, float x0, float y0, float x1, float y1) {
-        if (!(Math.abs(x0) < 1e8f && Math.abs(y0) < 1e8f && Math.abs(x1) < 1e8f && Math.abs(y1) < 1e8f)) {
+        if (!(Math.abs(x0) < 1e8f && Math.abs(y0) < 1e8f && Math.abs(x1) < 1e8f && Math.abs(y1) < 1e8f)
+                || !(x0 <= x1 && y0 <= y1)) {
             return false;
         }
         out[0] = x0;
@@ -506,24 +483,27 @@ public final class UIDrawBatcher {
                 draw(cmdType[first], cmdState[first], cmdMode[first], cmdBuffer[first], batchBase[b], batchVertices[b], window);
             }
         } finally {
-            SAVED.restore();
-            if (lastApplied != null) {
-                lastAppliedSnapshot.restore();
-                lastApplied.apply();
-                SAVED.restoreBlend();
+            try {
+                SAVED.restore();
+                if (lastApplied != null) {
+                    lastAppliedSnapshot.restore();
+                    lastApplied.apply();
+                    SAVED.restoreBlend();
+                }
+                SAVED.restoreTextures();
+            } finally {
+                for (int i = 0; i < count; i++) {
+                    cmdType[i] = null;
+                    cmdState[i] = null;
+                    cmdBuffer[i] = null;
+                }
+                count = 0;
+                KEY_IDS.clear();
+                for (var buffer : BUFFERS.values()) buffer.arenaUsed = 0;
+                PLANNER.reset(0);
+                BatchState.forgetLast();
+                busy = false;
             }
-            SAVED.restoreTextures();
-            for (int i = 0; i < count; i++) {
-                cmdType[i] = null;
-                cmdState[i] = null;
-                cmdBuffer[i] = null;
-            }
-            count = 0;
-            KEY_IDS.clear();
-            for (var buffer : BUFFERS.values()) buffer.arenaUsed = 0;
-            PLANNER.reset(0);
-            BatchState.forgetLast();
-            busy = false;
         }
     }
 
@@ -569,6 +549,88 @@ public final class UIDrawBatcher {
             shader.LINE_WIDTH.set(RenderSystem.getShaderLineWidth());
         }
         RenderSystem.setupShaderLights(shader);
+    }
+
+    /**
+     * The mesh being recorded, as {@link DrawBounds} sees it; points into the mesh's own buffer for the length of
+     * one {@link DrawBounds#compute} call.
+     */
+    private static final class View implements DrawVertices {
+        private BatchState state;
+        private long src;
+        private VertexFormat format;
+        private VertexFormat.Mode mode;
+        private int vertexCount;
+
+        void set(BatchState state, long src, VertexFormat format, VertexFormat.Mode mode, int vertexCount) {
+            this.state = state;
+            this.src = src;
+            this.format = format;
+            this.mode = mode;
+            this.vertexCount = vertexCount;
+        }
+
+        void clear() {
+            state = null;
+            src = 0;
+            format = null;
+            mode = null;
+            vertexCount = 0;
+        }
+
+        private void checkValid() {
+            if (format == null) throw new IllegalStateException("DrawVertices used outside DrawBounds#compute");
+        }
+
+        @Override
+        public VertexFormat format() {
+            checkValid();
+            return format;
+        }
+
+        @Override
+        public VertexFormat.Mode mode() {
+            checkValid();
+            return mode;
+        }
+
+        @Override
+        public int vertexCount() {
+            checkValid();
+            return vertexCount;
+        }
+
+        @Override
+        public float getFloat(int vertex, VertexFormatElement element, int component) {
+            checkValid();
+            int offset = offsetOf(format, element);
+            if (offset < 0) throw new IllegalArgumentException(element + " is not in " + format);
+            if (element.getType() != VertexFormatElement.Type.FLOAT) {
+                throw new IllegalArgumentException(element + " is not made of floats");
+            }
+            Objects.checkIndex(vertex, vertexCount);
+            Objects.checkIndex(component, element.getCount());
+            return MemoryUtil.memGetFloat(src + (long) vertex * format.getVertexSize() + offset
+                    + 4L * component);
+        }
+
+        @Override
+        public Matrix4fc toWindow() {
+            checkValid();
+            return state.toWindow;
+        }
+
+        @Override
+        public boolean isAffine() {
+            checkValid();
+            return state.affine;
+        }
+
+        @Override
+        public boolean vertexBounds(float[] out) {
+            checkValid();
+            return UIDrawBatcher.vertexBounds(state, src, format, vertexCount, out);
+        }
     }
 
     /**

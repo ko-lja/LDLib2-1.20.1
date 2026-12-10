@@ -94,6 +94,8 @@ public class LDLibShaders {
 	private static ShaderInstance blitShader;
 	@Getter
 	private static ShaderInstance spriteBlitShader;
+    @Getter
+    private static ShaderInstance spriteBlitBatched;
 	@Getter
 	private static ShaderInstance hsbShader;
 	@Getter
@@ -144,6 +146,26 @@ public class LDLibShaders {
             .put("Shape", SDF_SHAPE)
             .build());
 
+    /**
+     * Per-vertex parameters of {@link LDLibRenderTypes#spriteWrap}: the sprite's UV bounds (u start, v start, u end,
+     * v end), and the {@code SpriteTexture.WrapMode} ordinal as a float. They carry what {@code sprite_blit} takes as
+     * uniforms, so tiled sprites with different bounds can still share a draw call. They reuse elements of the same
+     * type and size, since all mods share a budget of 32 element ids.
+     */
+    public static final VertexFormatElement SPRITE_UV_BOUNDS = SDF_RADIUS;
+    public static final VertexFormatElement SPRITE_WRAP_MODE = AA;
+
+    /**
+     * {@link DefaultVertexFormat#POSITION_TEX_COLOR} followed by the {@code SPRITE_*} elements.
+     */
+    public static final VertexFormat SPRITE_WRAP_VERTEX_FORMAT = new VertexFormat(ImmutableMap.<String, VertexFormatElement>builder()
+            .put("Position", DefaultVertexFormat.ELEMENT_POSITION)
+            .put("UV0", DefaultVertexFormat.ELEMENT_UV0)
+            .put("Color", DefaultVertexFormat.ELEMENT_COLOR)
+            .put("UVBounds", SPRITE_UV_BOUNDS)
+            .put("WrapMode", SPRITE_WRAP_MODE)
+            .build());
+
     public static void registerShaders(RegisterShadersEvent registerShadersEvent) {
 		var resourceProvider = registerShadersEvent.getResourceProvider();
 		try {
@@ -159,6 +181,9 @@ public class LDLibShaders {
 			registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
 							LDLib2.id("sprite_blit"), DefaultVertexFormat.POSITION_TEX_COLOR),
 					shaderInstance -> spriteBlitShader = shaderInstance);
+            registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
+                            LDLib2.id("sprite_blit_batched"), SPRITE_WRAP_VERTEX_FORMAT),
+                    shaderInstance -> spriteBlitBatched = shaderInstance);
 			registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
 							LDLib2.id("hsb_block"), HSB_VERTEX_FORMAT),
 					shaderInstance -> hsbShader = shaderInstance);

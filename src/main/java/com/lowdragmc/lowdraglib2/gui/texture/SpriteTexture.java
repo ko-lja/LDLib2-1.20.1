@@ -38,8 +38,6 @@ import org.joml.Matrix4f;
 
 import org.jetbrains.annotations.Nullable;
 
-import static com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_TEX_COLOR;
-
 @KJSBindings
 @LDLRegisterClient(name = "sprite_texture", registry = "ldlib2:gui_texture")
 @Accessors(chain = true)
@@ -297,25 +295,15 @@ public class SpriteTexture extends TransformTexture {
                     return;
                 }
 
-                // Risky?
-                RenderSystem.setShader(LDLibShaders::getSpriteBlitShader);
-                RenderSystem.setShaderTexture(0, imageLocation);
-                var buffer2 = Tesselator.getInstance().getBuilder();
-                buffer2.begin(VertexFormat.Mode.QUADS, POSITION_TEX_COLOR);
-                var shader = LDLibShaders.getSpriteBlitShader();
-                shader.safeGetUniform("UVBounds").set(uCenterStart, vCenterStart, uCenterEnd, vCenterEnd);
-                shader.safeGetUniform("WrapMode").set(wrapMode.ordinal());
-
                 var u1 = centerWidth / centerSpriteWidth * (uCenterEnd - uCenterStart) + uCenterStart;
                 var v1 = centerHeight / centerSpriteHeight * (vCenterEnd - vCenterStart) + vCenterStart;
-                drawQuad(buffer2, matrix, x + borderLeft, y + borderTop, centerWidth, centerHeight,
-                        uCenterStart, vCenterStart, u1, v1, color);
-
-                // draw border first
-                var bufferData = buffer2.endOrDiscardIfEmpty();
-                if (bufferData != null) {
-                    BufferUploader.drawWithShader(bufferData);
-                }
+                // endBatch rather than flush: flush turns depth testing off around the draw, the old path did not
+                var wrapType = LDLibRenderTypes.spriteWrap(imageLocation);
+                var bufferSource = graphics.bufferSource();
+                drawWrapQuad(bufferSource.getBuffer(wrapType), matrix, x + borderLeft, y + borderTop, centerWidth,
+                        centerHeight, uCenterStart, vCenterStart, u1, v1, color,
+                        uCenterStart, vCenterStart, uCenterEnd, vCenterEnd);
+                bufferSource.endBatch(wrapType);
             }
         }
     }
@@ -333,6 +321,41 @@ public class SpriteTexture extends TransformTexture {
         buffer.vertex(matrix, x + w, y + h, 0).uv(u2, v2).color(r, g, b, a).endVertex();
         buffer.vertex(matrix, x + w, y, 0).uv(u2, v1).color(r, g, b, a).endVertex();
         buffer.vertex(matrix, x, y, 0).uv(u1, v1).color(r, g, b, a).endVertex();
+    }
+
+    @OnlyIn(Dist.CLIENT)
+    private void drawWrapQuad(VertexConsumer buffer, Matrix4f matrix,
+                              float x, float y, float w, float h,
+                              float u1, float v1, float u2, float v2, int color,
+                              float boundsU1, float boundsV1, float boundsU2, float boundsV2) {
+        float r = (color >> 16 & 255) / 255.0F;
+        float g = (color >> 8 & 255) / 255.0F;
+        float b = (color & 255) / 255.0F;
+        float a = (color >> 24 & 255) / 255.0F;
+        float mode = wrapMode.ordinal();
+
+        buffer.vertex(matrix, x, y + h, 0).uv(u1, v2).color(r, g, b, a);
+        putWrap(buffer, boundsU1, boundsV1, boundsU2, boundsV2, mode);
+        buffer.vertex(matrix, x + w, y + h, 0).uv(u2, v2).color(r, g, b, a);
+        putWrap(buffer, boundsU1, boundsV1, boundsU2, boundsV2, mode);
+        buffer.vertex(matrix, x + w, y, 0).uv(u2, v1).color(r, g, b, a);
+        putWrap(buffer, boundsU1, boundsV1, boundsU2, boundsV2, mode);
+        buffer.vertex(matrix, x, y, 0).uv(u1, v1).color(r, g, b, a);
+        putWrap(buffer, boundsU1, boundsV1, boundsU2, boundsV2, mode);
+    }
+
+    @OnlyIn(Dist.CLIENT)
+    private static void putWrap(VertexConsumer buffer, float u1, float v1, float u2, float v2, float mode) {
+        if (buffer instanceof BufferVertexConsumer consumer) {
+            consumer.putFloat(0, u1);
+            consumer.putFloat(4, v1);
+            consumer.putFloat(8, u2);
+            consumer.putFloat(12, v2);
+            consumer.nextElement();
+            consumer.putFloat(0, mode);
+            consumer.nextElement();
+        }
+        buffer.endVertex();
     }
 
     @Override
