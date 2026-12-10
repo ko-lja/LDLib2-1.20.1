@@ -1,21 +1,44 @@
 package com.lowdragmc.lowdraglib2.core.mixins.ui.render;
 
 import com.lowdragmc.lowdraglib2.gui.ui.rendering.UIRenderProfiler;
+import com.lowdragmc.lowdraglib2.gui.ui.rendering.batch.BatchableRenderTypes;
+import com.lowdragmc.lowdraglib2.gui.ui.rendering.batch.UIDrawBatcher;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.RenderType;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(RenderType.class)
-public abstract class RenderTypeMixin {
+public abstract class RenderTypeMixin implements BatchableRenderTypes.Holder {
+    @Unique
+    private byte ldlib2$batchClass;
 
-    @Inject(method = "end", at = @At("HEAD"))
-    private void ldlib2$enterDraw(BufferBuilder bufferBuilder, VertexSorting quadSorting, CallbackInfo ci) {
-        if (!bufferBuilder.building()) return;
-        UIRenderProfiler.onRenderTypeDraw((RenderType) (Object) this);
+    @Override
+    public byte ldlib2$batchClass() {
+        return ldlib2$batchClass;
+    }
+
+    @Override
+    public void ldlib2$setBatchClass(byte value) {
+        ldlib2$batchClass = value;
+    }
+
+    @Inject(method = "end", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/RenderType;setupRenderState()V"), cancellable = true)
+    private void ldlib2$enterDraw(BufferBuilder bufferBuilder, VertexSorting quadSorting, CallbackInfo ci,
+                                  @Local BufferBuilder.RenderedBuffer buffer) {
+        var type = (RenderType) (Object) this;
+        if (UIDrawBatcher.tryRecord(type, buffer)) {
+            UIRenderProfiler.onRenderTypeRecorded(type);
+            ci.cancel();
+            return;
+        }
+        UIRenderProfiler.onRenderTypeDraw(type);
     }
 
     @Inject(method = "end", at = @At("RETURN"))
