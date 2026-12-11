@@ -1642,18 +1642,18 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
                 child.serverTick();
             }
         }
-        var captureTick = serverCaptureEventListeners.get(UIEvents.TICK);
-        var bubbleTick = serverBaubleEventListeners.get(UIEvents.TICK);
-        if (captureTick != null || bubbleTick != null) {
+        var captures = serverCaptureEventListeners.get(UIEvents.TICK);
+        var bubbles = serverBaubleEventListeners.get(UIEvents.TICK);
+        if (captures != null || bubbles != null) {
             var tickEvent = UIEvent.create(UIEvents.TICK);
-            if (captureTick != null) {
-                for (var uiEventListener : captureTick.getB()) {
+            if (captures != null) {
+                for (var uiEventListener : captures.getB()) {
                     uiEventListener.handleEvent(tickEvent);
                     if (tickEvent.laterPropagationStopped) break;
                 }
             }
-            if (bubbleTick != null) {
-                for (var uiEventListener : bubbleTick.getB()) {
+            if (bubbles != null) {
+                for (var uiEventListener : bubbles.getB()) {
                     uiEventListener.handleEvent(tickEvent);
                     if (tickEvent.laterPropagationStopped) break;
                 }
