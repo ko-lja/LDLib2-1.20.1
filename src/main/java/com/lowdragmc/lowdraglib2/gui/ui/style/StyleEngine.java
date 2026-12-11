@@ -166,17 +166,20 @@ public final class StyleEngine {
             }
         }
 
-        var oldRulesMap = elementStyleRules.get(element);
-        var oldRules = oldRulesMap == null ? List.<StyleRule>of() : flatten(oldRulesMap);
-        var newRules = flatten(newRulesMap);
-        if (oldRules.equals(newRules)) return;
+        var oldRulesMap = elementStyleRules.getOrDefault(element, Map.of());
+        var oldSheetRules = flatten(oldRulesMap, StyleOrigin.STYLESHEET);
+        var oldUserRules = flatten(oldRulesMap, StyleOrigin.USER);
+        var newSheetRules = flatten(newRulesMap, StyleOrigin.STYLESHEET);
+        var newUserRules = flatten(newRulesMap, StyleOrigin.USER);
+        if (oldSheetRules.equals(newSheetRules) && oldUserRules.equals(newUserRules)) return;
 
         if (newRulesMap.isEmpty()) {
             elementStyleRules.remove(element);
         } else {
             elementStyleRules.put(element, Collections.unmodifiableMap(newRulesMap));
         }
-        element.setStylesheetRules(newRules);
+        element.setStylesheetRules(newSheetRules, StyleOrigin.STYLESHEET);
+        element.setStylesheetRules(newUserRules, StyleOrigin.USER);
         enqueue(element.getStyleBag());
     }
 
@@ -189,9 +192,13 @@ public final class StyleEngine {
         }
     }
 
-    private static List<StyleRule> flatten(Map<Stylesheet, List<StyleRule>> rulesMap) {
+    private static List<StyleRule> flatten(Map<Stylesheet, List<StyleRule>> rulesMap, StyleOrigin origin) {
         var rules = new ArrayList<StyleRule>();
-        rulesMap.values().forEach(rules::addAll);
+        rulesMap.forEach((sheet, sheetRules) -> {
+            if (sheet.getOrigin() == origin) {
+                rules.addAll(sheetRules);
+            }
+        });
         return rules;
     }
 }
