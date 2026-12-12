@@ -1,23 +1,11 @@
-## v2.3.5
-* LDLib2 now requires Kotlin for Forge instead of bundling the Kotlin standard library
-* Fixed menus without a modular UI reading and writing LDLib2's initial UI data when opened
-* Fixed fluid slots putting the emptied or filled container into the inventory instead of keeping it on the cursor
-* Fixed clicks on parts of a UI outside its main panel, such as floating windows, counting as clicks outside the GUI and throwing the held item
-* Fixed EMI recipe and usage lookups missing slots a UI creates while shown in a recipe, such as a multiblock preview's block variants
-* Fixed single-item recipe slots opening EMI's ingredient list instead of the item's recipes
-* Fixed an unreadable entry in a UI sync packet corrupting the rest of the packet; the packet is now dropped there and the sync value logged
-* Fixed a crash when an element had a server tick listener in only one event phase
-* Fluid slot tooltips now format amounts with thousands separators
-* Backported changes from upstream v2.2.49
-  * Added copying and pasting graph nodes between graph views through the game's shared clipboard; nodes the target graph cannot hold are skipped with a notice, and pasted variables reuse one with the same id, or the same name and type, before a new one is made
-  * Added a custom font setting to editors (Settings > Appearance) that overrides the theme's fonts everywhere but in code editors, and `StyleOrigin.USER` with `new Stylesheet(rules, StyleOrigin.USER)` for stylesheets of user preferences, which beat any theme rule but not values set from code
-  * Added a draggable width and zoom buttons, styleable in LSS, to the item library's description panel
-  * Added descriptions to graph variables, shown on their nodes
-  * Added `TransformGizmo#setOnDragStart` and `setOnDragEnd`, which is told whether the drag was cancelled
-  * Improved curve and gradient sampling to allocate nothing per sample
-  * Fixed Paste missing from the graph and UI editor context menus once the copied node was deselected (#85)
-  * Fixed switching an editor's theme after cancelling its settings leaving the old theme applied as well
-  * Fixed a gizmo drag released outside the scene editor never ending
-  * Fixed `ExplicitCubicBezierCurve2` sampling 2D curves at the wrong X whenever their handles are not evenly spaced, and 3D `PerlinNoise` offsetting its seed along X instead of Z
-  * Fixed the item library popup opening under a dialog
-  * Fixed missing Chinese translations and untranslated resource provider names
+## v2.3.6
+* Backported changes from upstream v2.2.50
+  * Added layered asset files: a namespace's files are read from the game directory's `ldlib2/assets/<namespace>/`, then resource packs, then mod jars, so assets a mod ships can be browsed and referenced; they are read-only, and a copy saved into your folder overrides them
+  * Added asset mounts (`-Dldlib2.assets.<namespace>=<folder>`, `AssetMounts`) to keep a namespace in a folder of its own, such as a mod's source folder in dev, and file dialogs over several root folders
+  * Added UI draw batching: draws that do not overlap are merged with identical output, e.g. a large node graph goes from 2126 to 136 draw calls per frame and a page of widgets from 896 to 6. Turn it off with the client config `rendering.uiBatching`; custom render types can join through `UIBatching`
+  * Improved large UIs by skipping off-screen subtrees when drawing and hit testing and idle subtrees when ticking, so long trees and lists draw and tick many times faster
+  * Improved resizing resource views to keep their cells and thumbnails instead of rebuilding them
+  * Fixed a scene renderer released mid-frame making the UI drawn after it go missing
+  * Fixed server tick listeners throwing when only one propagation phase listens
+  * Fixed multi-selection issues in resource views: stale panels and no undo after deleting loaded resources together, Shift+click ranges, keyboard focus after a rename, the marquee offset, and Delete in the resource selector
+  * Fixed a new or pasted graph variable taking a name another variable had been renamed to
