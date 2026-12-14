@@ -11,6 +11,9 @@
   * Fixed server tick listeners throwing when only one propagation phase listens
   * Fixed multi-selection issues in resource views: stale panels and no undo after deleting loaded resources together, Shift+click ranges, keyboard focus after a rename, the marquee offset, and Delete in the resource selector
   * Fixed a new or pasted graph variable taking a name another variable had been renamed to
+* Backported changes from upstream v2.2.51
+  * Fixed clicking a container UI outside the container's bounds throwing the carried item, whether or not an element there took the click
+  * Fixed configurator edits in the editor's undo history: a list item edit recorded as two entries, separate edits of one row merged into one, and pasting onto vector rows not recorded
 
 ## v2.3.5
 * LDLib2 now requires Kotlin for Forge instead of bundling the Kotlin standard library
