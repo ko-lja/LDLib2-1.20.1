@@ -12,4 +12,7 @@ public interface BufferBuilderAccessor {
 
     @Accessor("buffer")
     ByteBuffer getBuffer();
+
+    @Accessor("buffer")
+    void setBuffer(ByteBuffer buffer);
 }
