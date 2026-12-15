@@ -362,7 +362,7 @@ public class SceneEditor extends UIElement implements IScene {
                 screenTips.setText("");
             }
         }
-        for (ISceneObject sceneObject : sceneObjects.values()) {
+        for (ISceneObject sceneObject : getRootSceneObjects()) {
             sceneObject.executeAll(ISceneObject::updateTick);
         }
         if (transformGizmo.isActive()) {
@@ -385,7 +385,7 @@ public class SceneEditor extends UIElement implements IScene {
                 }
                 // and the rest nearest-first, stopping at the first that consumes — which is what
                 // ISceneInteractable#onMouseClick has always said its return value means
-                return ScenePicking.click(sceneObjects.values(), ray);
+                return ScenePicking.click(getRootSceneObjects(), ray);
             }).orElse(false)) {
                 // block scene event
                 startDrag(SCENE_OBJECT_DRAGGING, null);
@@ -401,7 +401,7 @@ public class SceneEditor extends UIElement implements IScene {
     protected void onMouseUp(UIEvent event) {
         if (event.button == 0 && event.target == scene) {
             getMouseRay().ifPresent(ray -> {
-                for (ISceneObject sceneObject : sceneObjects.values()) {
+                for (ISceneObject sceneObject : getRootSceneObjects()) {
                     sceneObject.executeAll(so -> {
                         if (so instanceof ISceneInteractable sceneInteractable) {
                             sceneInteractable.onMouseRelease(ray);
@@ -422,7 +422,7 @@ public class SceneEditor extends UIElement implements IScene {
             if (event.dragHandler.getDraggingObject() == SCENE_OBJECT_DRAGGING) {
                 if (event.relatedTarget != scene) {
                     getMouseRay().ifPresent(ray -> {
-                        for (ISceneObject sceneObject : sceneObjects.values()) {
+                        for (ISceneObject sceneObject : getRootSceneObjects()) {
                             sceneObject.executeAll(so -> {
                                 if (so instanceof ISceneInteractable sceneInteractable) {
                                     sceneInteractable.onMouseRelease(ray);
@@ -444,7 +444,7 @@ public class SceneEditor extends UIElement implements IScene {
         if (event.target == this) {
             if (event.dragHandler.getDraggingObject() == SCENE_OBJECT_DRAGGING) {
                 getMouseRay().ifPresent(ray -> {
-                    for (ISceneObject sceneObject : sceneObjects.values()) {
+                    for (ISceneObject sceneObject : getRootSceneObjects()) {
                         sceneObject.executeAll(so -> {
                             if (so instanceof ISceneInteractable sceneInteractable) {
                                 sceneInteractable.onMouseDrag(ray);
@@ -502,7 +502,7 @@ public class SceneEditor extends UIElement implements IScene {
 
     protected void renderAfterWorld(MultiBufferSource bufferSource, float partialTicks) {
         var poseStack = new PoseStack();
-        for (ISceneObject sceneObject : sceneObjects.values()) {
+        for (ISceneObject sceneObject : getRootSceneObjects()) {
             sceneObject.executeAll(so -> so.updateFrame(partialTicks));
             sceneObject.executeAll(so -> {
                 if (so instanceof ISceneRendering sceneRendering) {
