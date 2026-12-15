@@ -94,6 +94,8 @@ public class LDLibShaders {
 	private static ShaderInstance blitShader;
 	@Getter
 	private static ShaderInstance spriteBlitShader;
+    @Getter
+    private static ShaderInstance spriteBlitBatched;
 	@Getter
 	private static ShaderInstance hsbShader;
 	@Getter
@@ -102,6 +104,8 @@ public class LDLibShaders {
     private static ShaderInstance visualLayerShader;
     @Getter
     private static ShaderInstance SDFRect;
+    @Getter
+    private static ShaderInstance SDFRectBatched;
     @Getter
     private static ShaderInstance guiTexture;
     @Getter
@@ -120,6 +124,48 @@ public class LDLibShaders {
 			.put("HSB_ALPHA", HSB_Alpha)
 			.build());
 
+    /**
+     * Per-vertex parameters of {@link LDLibRenderTypes#sdfRect()}: fill color, border color, corner radii, and
+     * (half width, half height, border width). They carry what the immediate SDF rect passes as uniforms, so
+     * rects with different parameters can still share a draw call.
+     */
+    public static final VertexFormatElement SDF_FILL_COLOR = new VertexFormatElement(0, VertexFormatElement.Type.FLOAT, VertexFormatElement.Usage.GENERIC, 4);
+    public static final VertexFormatElement SDF_BORDER_COLOR = new VertexFormatElement(0, VertexFormatElement.Type.FLOAT, VertexFormatElement.Usage.GENERIC, 4);
+    public static final VertexFormatElement SDF_RADIUS = new VertexFormatElement(0, VertexFormatElement.Type.FLOAT, VertexFormatElement.Usage.GENERIC, 4);
+    public static final VertexFormatElement SDF_SHAPE = new VertexFormatElement(0, VertexFormatElement.Type.FLOAT, VertexFormatElement.Usage.GENERIC, 3);
+
+    /**
+     * Position, the position relative to the rect's center, then the {@code SDF_*} elements.
+     */
+    public static final VertexFormat SDF_RECT_VERTEX_FORMAT = new VertexFormat(ImmutableMap.<String, VertexFormatElement>builder()
+            .put("Position", DefaultVertexFormat.ELEMENT_POSITION)
+            .put("LocalPos", DefaultVertexFormat.ELEMENT_UV0)
+            .put("FillColor", SDF_FILL_COLOR)
+            .put("BorderColor", SDF_BORDER_COLOR)
+            .put("Radius", SDF_RADIUS)
+            .put("Shape", SDF_SHAPE)
+            .build());
+
+    /**
+     * Per-vertex parameters of {@link LDLibRenderTypes#spriteWrap}: the sprite's UV bounds (u start, v start, u end,
+     * v end), and the {@code SpriteTexture.WrapMode} ordinal as a float. They carry what {@code sprite_blit} takes as
+     * uniforms, so tiled sprites with different bounds can still share a draw call. They reuse elements of the same
+     * type and size, since all mods share a budget of 32 element ids.
+     */
+    public static final VertexFormatElement SPRITE_UV_BOUNDS = SDF_RADIUS;
+    public static final VertexFormatElement SPRITE_WRAP_MODE = AA;
+
+    /**
+     * {@link DefaultVertexFormat#POSITION_TEX_COLOR} followed by the {@code SPRITE_*} elements.
+     */
+    public static final VertexFormat SPRITE_WRAP_VERTEX_FORMAT = new VertexFormat(ImmutableMap.<String, VertexFormatElement>builder()
+            .put("Position", DefaultVertexFormat.ELEMENT_POSITION)
+            .put("UV0", DefaultVertexFormat.ELEMENT_UV0)
+            .put("Color", DefaultVertexFormat.ELEMENT_COLOR)
+            .put("UVBounds", SPRITE_UV_BOUNDS)
+            .put("WrapMode", SPRITE_WRAP_MODE)
+            .build());
+
     public static void registerShaders(RegisterShadersEvent registerShadersEvent) {
 		var resourceProvider = registerShadersEvent.getResourceProvider();
 		try {
@@ -135,6 +181,9 @@ public class LDLibShaders {
 			registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
 							LDLib2.id("sprite_blit"), DefaultVertexFormat.POSITION_TEX_COLOR),
 					shaderInstance -> spriteBlitShader = shaderInstance);
+            registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
+                            LDLib2.id("sprite_blit_batched"), SPRITE_WRAP_VERTEX_FORMAT),
+                    shaderInstance -> spriteBlitBatched = shaderInstance);
 			registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
 							LDLib2.id("hsb_block"), HSB_VERTEX_FORMAT),
 					shaderInstance -> hsbShader = shaderInstance);
@@ -144,6 +193,9 @@ public class LDLibShaders {
             registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
                             LDLib2.id("sdf_rect"), DefaultVertexFormat.POSITION),
                     shaderInstance -> SDFRect = shaderInstance);
+            registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
+                            LDLib2.id("sdf_rect_batched"), SDF_RECT_VERTEX_FORMAT),
+                    shaderInstance -> SDFRectBatched = shaderInstance);
             registerShadersEvent.registerShader(new ShaderInstance(resourceProvider,
                             LDLib2.id("gui_texture"), DefaultVertexFormat.POSITION_TEX_COLOR),
                     shaderInstance -> guiTexture = shaderInstance);

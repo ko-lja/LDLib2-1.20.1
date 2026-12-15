@@ -1,6 +1,7 @@
 package com.lowdragmc.lowdraglib2.client.scene;
 
 import com.lowdragmc.lowdraglib2.gui.texture.IGuiTexture;
+import com.lowdragmc.lowdraglib2.gui.ui.rendering.batch.UIDrawBatcher;
 import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -158,6 +159,7 @@ public class FBOWorldSceneRenderer extends WorldSceneRenderer {
     }
 
     private RenderTargetScope bindFBO(){
+        UIDrawBatcher.barrier();
         if (!checkFBOValid()) {
             createFBO();
         }
@@ -192,11 +194,29 @@ public class FBOWorldSceneRenderer extends WorldSceneRenderer {
 
     public void releaseFBO() {
         if (fbo != null) {
+            // this one, not whatever the field holds by the time a recorded call runs
+            var released = fbo;
             if (RenderSystem.isOnRenderThread()) {
-                fbo.destroyBuffers();
+                destroy(released);
             } else {
-                RenderSystem.recordRenderCall(() -> fbo.destroyBuffers());
+                RenderSystem.recordRenderCall(() -> destroy(released));
             }
+        }
+    }
+
+    /**
+     * Vanilla's {@link RenderTarget#destroyBuffers()} binds framebuffer 0: a scene released mid-frame — a thumbnail
+     * scrolled out of a resource panel — sent everything the UI drew after it to the window instead of the target it
+     * was drawing into, and the panels drawn after it went missing. Whatever was bound is put back, unless it was the
+     * target going away.
+     */
+    private static void destroy(RenderTarget target) {
+        if (RenderTargetScope.currentFramebuffer() == target.frameBufferId) {
+            target.destroyBuffers();
+            return;
+        }
+        try (var ignored = RenderTargetScope.capture()) {
+            target.destroyBuffers();
         }
     }
 

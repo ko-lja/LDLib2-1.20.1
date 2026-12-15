@@ -245,7 +245,9 @@ public class ResourceProviderContainer<T> extends UIElement {
     }
 
     protected void onGridKeyDown(UIEvent event) {
-        if (event.keyCode == GLFW.GLFW_KEY_DELETE && !selectedResources.isEmpty()) {
+        // an editor outside the UI, as the resource selector's, cannot show the confirmation
+        if (event.keyCode == GLFW.GLFW_KEY_DELETE && !selectedResources.isEmpty()
+                && editor != null && editor.getModularUI() != null) {
             var removable = selectedResources.stream().filter(canRemove).toList();
             if (!removable.isEmpty()) {
                 event.stopPropagation();
@@ -513,8 +515,6 @@ public class ResourceProviderContainer<T> extends UIElement {
                                                UIElement thumbnail, String name) {
         var isList = mode == Resource.DisplayMode.LIST;
         var thumbnailBox = new UIElement().layout(layout -> {
-            layout.width(uiWidth);
-            layout.height(uiWidth);
             layout.alignItems(AlignItems.CENTER);
             layout.justifyContent(AlignContent.CENTER);
         }).addChild(thumbnail);
@@ -548,7 +548,6 @@ public class ResourceProviderContainer<T> extends UIElement {
                 layout.flexDirection(FlexDirection.ROW);
                 layout.marginVertical(1);
             } else {
-                layout.width(uiWidth);
                 layout.flexDirection(FlexDirection.COLUMN);
                 layout.marginAll(3);
             }
@@ -556,7 +555,29 @@ public class ResourceProviderContainer<T> extends UIElement {
         }).addChildren(thumbnailBox, label);
         cell.addClass(isList ? "__resource-cell_list__" : "__resource-cell_grid__");
         cell.addClass("__resource-cell__").moveInlineAsDefault();
+        resizeResourceCell(cell, uiWidth);
         return cell;
+    }
+
+    /**
+     * Gives a cell made by {@link #createResourceCell} another width, as if it had been made at it — in place, so
+     * its thumbnail, often a renderer that is expensive to build, is kept. The sizes are set on the default origin
+     * through {@link Style#defaultPipeline}, which replaces the last ones rather than stacking another slot on each
+     * step of the width slider, and which a stylesheet still overrides.
+     */
+    public static void resizeResourceCell(UIElement cell, int uiWidth) {
+        cell.getChildren().get(0).layout(layout ->
+                Style.defaultPipeline(layout, l -> l.width(uiWidth).height(uiWidth)));
+        if (cell.hasClass("__resource-cell_grid__")) {
+            cell.layout(layout -> Style.defaultPipeline(layout, l -> l.width(uiWidth)));
+        }
+    }
+
+    /** Whether {@code cell} is {@link #createResourceCell}'s, which {@link #resizeResourceCell} can resize. */
+    public static boolean isResourceCell(UIElement cell) {
+        return cell.hasClass("__resource-cell__")
+                && !cell.getChildren().isEmpty()
+                && cell.getChildren().get(0).hasClass("__resource-cell_thumbnail__");
     }
 
     protected UIElement createResourceUI(IResourcePath key) {
@@ -790,6 +811,9 @@ public class ResourceProviderContainer<T> extends UIElement {
         for (int i = start; i <= end; i++) {
             next.add(ordered.get(i));
         }
+        // the primary selection is the last one in, and it has to be the clicked one
+        next.remove(target);
+        next.add(target);
         selectionAnchor = anchor;
         setSelectedResources(next, notify);
     }
@@ -862,7 +886,26 @@ public class ResourceProviderContainer<T> extends UIElement {
         if (instance.getUiWidth() == uiWidth || uiWidth <= 0) return;
         instance.setUiWidth(uiWidth, persist);
         bottomBar.setValue(uiWidth);
-        reloadResourceContainer();
+        resizeResourceCells();
+    }
+
+    /**
+     * The cells at the instance's width. Resized in place rather than rebuilt: rebuilding every cell on each step of
+     * the width slider took 40–100 ms over a thousand resources, and threw their thumbnails away. Rebuilt as before
+     * when a cell is not {@link #createResourceCell}'s, or when the grid holds more than the cells — what a subclass
+     * put in it was made at the old width.
+     */
+    protected void resizeResourceCells() {
+        if (headless
+                || scrollerView.viewContainer.getChildren().size() != resourceUIs.size()
+                || !resourceUIs.values().stream().allMatch(ResourceProviderContainer::isResourceCell)) {
+            reloadResourceContainer();
+            return;
+        }
+        var uiWidth = resourceProvider.getResourceInstance().getUiWidth();
+        for (var cell : resourceUIs.values()) {
+            resizeResourceCell(cell, uiWidth);
+        }
     }
 
     /**
@@ -1401,6 +1444,15 @@ public class ResourceProviderContainer<T> extends UIElement {
         var finished = new boolean[1];
         var removeListener = new UIEventListener[1];
         var mui = cell.getModularUI();
+        var previousFocus = mui == null ? null : mui.getFocusedElement();
+        // back to what had the keyboard, so the grid's own keys work again without a click
+        Runnable releaseFocus = () -> {
+            if (previousFocus != null && previousFocus.getModularUI() == mui) {
+                previousFocus.focus();
+            } else {
+                textField.blur();
+            }
+        };
         Runnable cleanup = () -> {
             if (finished[0]) return;
             finished[0] = true;
@@ -1411,6 +1463,9 @@ public class ResourceProviderContainer<T> extends UIElement {
             // Verbatim, like the label this replaced: restoring it through a translation lookup would
             // leave a folder named after a key showing that key's translation until the next refresh.
             label.setText(initialText, false);
+            if (textField.isFocused()) {
+                releaseFocus.run();
+            }
             textField.removeSelf();
             if (!cancelled[0]) {
                 onCommit.accept(newName);
@@ -1427,11 +1482,11 @@ public class ResourceProviderContainer<T> extends UIElement {
         textField.addEventListener(UIEvents.KEY_DOWN, e -> {
             if (e.keyCode == GLFW.GLFW_KEY_ENTER || e.keyCode == GLFW.GLFW_KEY_KP_ENTER) {
                 e.stopPropagation();
-                textField.blur();
+                releaseFocus.run();
             } else if (e.keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 e.stopPropagation();
                 cancelled[0] = true;
-                textField.blur();
+                releaseFocus.run();
             }
         });
 
@@ -1510,8 +1565,13 @@ public class ResourceProviderContainer<T> extends UIElement {
      */
     private void moveResource(IResourcePath from, IResourcePath to) {
         var value = resourceProvider.getResource(from);
+        if (value == null) return;
+        // a rename picks a free name, so only its undo can land where a mod's file shows again: put the own one back
+        var written = resourceProvider instanceof FileResourceProvider<T> files
+                ? files.restoreResource(to, value)
+                : resourceProvider.addResource(to, value);
         // the old one is removed only once the new one is written
-        if (value == null || !resourceProvider.addResource(to, value)) return;
+        if (!written) return;
         // told before the old one goes, so whatever is kept beside the old path can still be moved
         onResourceMoved(from, to);
         removeResourceInternal(from);

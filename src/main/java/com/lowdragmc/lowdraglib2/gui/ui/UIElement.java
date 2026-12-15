@@ -37,7 +37,6 @@ import com.lowdragmc.lowdraglib2.utils.PersistedParser;
 import com.lowdragmc.lowdraglib2.utils.TagBuilder;
 import com.lowdragmc.lowdraglib2.utils.XmlUtils;
 import com.lowdragmc.lowdraglib2.gui.ui.utils.KeyState;
-import com.lowdragmc.lowdraglib2.utils.data.OptionalFloat;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import dev.latvian.mods.rhino.util.HideFromJS;
@@ -103,6 +102,13 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
 
     public static final Layout EMPTY_LAYOUT = new Layout();
 
+    static {
+        PropertyRegistry.TRANSFORM_2D.addListener((element, property, oldValue, newValue) ->
+                element.invalidateSubtreeBounds());
+        PropertyRegistry.COLOR.addListener((element, property, oldValue, newValue) ->
+                element.invalidateSubtreeBounds());
+    }
+
     // core ui
     @Getter
     protected final TaffyLayoutStyle taffyStyle;
@@ -161,14 +167,27 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
     @Nullable
     private UIElement[] sortedChildrenCache = null;
     private ImmutableList<UIElement> structurePathCache = null;
-    private OptionalFloat positionXCache = OptionalFloat.empty();
-    private OptionalFloat positionYCache = OptionalFloat.empty();
+    private float positionXCache = Float.NaN;
+    private float positionYCache = Float.NaN;
+    @Nullable
+    private Layout layoutCache;
+    private long layoutCacheVersion;
     @Nullable
     private Matrix4f localToWorldCache = null;
     @Nullable
     private Matrix4f worldToLocalCache = null;
-    @Getter
     private boolean isCulled;
+    private boolean culledWithSubtree;
+    // while this element draws: its whole subtree is known to lie strictly inside this scissor box
+    @Nullable
+    private Rect insideScissor;
+    // union of this box and every descendant's, relative to this position; see UISubtreeCulling
+    private boolean subtreeBoundsValid;
+    private boolean subtreeDrawBounded;
+    private boolean subtreeHitBounded;
+    private float subtreeMinX, subtreeMinY, subtreeMaxX, subtreeMaxY;
+    private boolean subtreeTicksValid;
+    private boolean subtreeTicks;
     @Getter
     private boolean isInternalUI = false;
     @Getter @Setter @Accessors(chain = true)
@@ -243,6 +262,7 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
                 }
             }
             this.modularUI = mui;
+            subtreeBoundsValid = false;
             if (mui != null) {
                 mui.registerElement(this);
                 if (mui.syncManager != null) {
@@ -269,8 +289,8 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
      * This method is called when the screen is initialized with new width and height.
      */
     public void initScreen(int screenWidth, int screenHeight) {
-        positionXCache = OptionalFloat.empty();
-        positionYCache = OptionalFloat.empty();
+        positionXCache = Float.NaN;
+        positionYCache = Float.NaN;
         for (var child : children) {
             child.initScreen(screenWidth, screenHeight);
         }
@@ -329,11 +349,13 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
     }
 
     public Layout getTaffyLayout() {
-        var taffyTree = getTaffyTree();
-        if (taffyTree != null) {
-            return taffyTree.getLayout(nodeId);
+        var ui = modularUI;
+        if (ui == null) return EMPTY_LAYOUT;
+        if (layoutCacheVersion != ui.layoutVersion) {
+            layoutCache = ui.getTaffyTree().getLayout(nodeId);
+            layoutCacheVersion = ui.layoutVersion;
         }
-        return EMPTY_LAYOUT;
+        return layoutCache;
     }
 
     public void markTaffyStyleDirty() {
@@ -393,9 +415,9 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
      */
     public final void clearLayoutCache() {
         clearPoseCache();
-        if (!positionXCache.isPresent() && !positionYCache.isPresent()) return;
-        positionXCache = OptionalFloat.empty();
-        positionYCache = OptionalFloat.empty();
+        if (Float.isNaN(positionXCache) && Float.isNaN(positionYCache)) return;
+        positionXCache = Float.NaN;
+        positionYCache = Float.NaN;
         for (var child : children) {
             child.clearLayoutCache();
         }
@@ -474,20 +496,20 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
      * The absolute X offset relative to the screen.
      */
     public final float getPositionX() {
-        if (positionXCache.isEmpty()) {
-            positionXCache = OptionalFloat.of(getLayoutX() + (parent == null ? 0 : parent.getPositionX()));
+        if (Float.isNaN(positionXCache)) {
+            positionXCache = getLayoutX() + (parent == null ? 0 : parent.getPositionX());
         }
-        return positionXCache.unwrap();
+        return positionXCache;
     }
 
     /**
      * The absolute Y offset relative to the screen.
      */
     public final float getPositionY() {
-        if (positionYCache.isEmpty()) {
-            positionYCache = OptionalFloat.of(getLayoutY() + (parent == null ? 0 : parent.getPositionY()));
+        if (Float.isNaN(positionYCache)) {
+            positionYCache = getLayoutY() + (parent == null ? 0 : parent.getPositionY());
         }
-        return positionYCache.unwrap();
+        return positionYCache;
     }
 
     public final float getSizeWidth() {
@@ -796,6 +818,8 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
         children.add(index, child);
         child.handOverAnimations(detachedFrom, this.modularUI);
         child._setModularUIInternal(this.modularUI);
+        invalidateSubtreeBounds();
+        invalidateSubtreeTicks();
         clearSortedChildrenCache();
         child.clearStructurePathCache();
         child.onAdded();
@@ -839,6 +863,8 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
         child.onRemoved();
         child._setModularUIInternal(null);
         child.parent = null;
+        invalidateSubtreeBounds();
+        invalidateSubtreeTicks();
         clearSortedChildrenCache();
         child.clearStructurePathCache();
         return true;
@@ -1475,16 +1501,29 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
      */
     @Nullable
     public final Pair<UIElement, Integer> hitTest(double mouseX, double mouseY) {
-        // TODO do hit tree in the future?
+        var culling = UISubtreeCulling.mode;
+        if (culling != UISubtreeCulling.Mode.OFF && isSubtreeAwayFrom(mouseX, mouseY)) {
+            if (culling == UISubtreeCulling.Mode.ON) return null;
+            var hit = hitTestSubtree(mouseX, mouseY);
+            if (hit != null) UISubtreeCulling.violated("hit " + hit.getA(), this);
+            return hit;
+        }
+        return hitTestSubtree(mouseX, mouseY);
+    }
+
+    @Nullable
+    private Pair<UIElement, Integer> hitTestSubtree(double mouseX, double mouseY) {
         if (!isDisplayed() || !isVisible() || getStyle().opacity() <= 0) return null;
 
         var transform2D = style.transform2D();
-        double[] pt = new double[]{mouseX, mouseY};
+        double localMouseX = mouseX;
+        double localMouseY = mouseY;
         if (!transform2D.isIdentity()) {
+            double[] pt = new double[]{mouseX, mouseY};
             transform2D.inversePoint(this, pt);
+            localMouseX = pt[0];
+            localMouseY = pt[1];
         }
-        double localMouseX = pt[0];
-        double localMouseY = pt[1];
 
         Pair<UIElement, Integer> hover = null;
         var hidden = !style.overflowVisible();
@@ -1593,10 +1632,18 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
     }
 
     /// Logic
+    /**
+     * Called on every client tick while the UI is shown: ticks the children first, then dispatches
+     * {@link UIEvents#TICK} to this element's own listeners.
+     *
+     * <p>A child is not ticked while it is inactive or not displayed, nor when neither it nor any of its
+     * descendants listens for {@link UIEvents#TICK} or overrides this method, since ticking it would do nothing.
+     * Override this, calling {@code super}, or add a {@link UIEvents#TICK} listener to run code every tick.
+     */
     public void screenTick() {
         var safeChildren = getSafeChildren();
         for (var child : safeChildren) {
-            if (child.isActive() && child.isDisplayed()) {
+            if (child.isActive() && child.isDisplayed() && child.hasTickWork()) {
                 child.screenTick();
             }
         }
@@ -1616,23 +1663,65 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
                 child.serverTick();
             }
         }
-        var captureTick = serverCaptureEventListeners.get(UIEvents.TICK);
-        var bubbleTick = serverBaubleEventListeners.get(UIEvents.TICK);
-        if (captureTick != null || bubbleTick != null) {
+        var captures = serverCaptureEventListeners.get(UIEvents.TICK);
+        var bubbles = serverBaubleEventListeners.get(UIEvents.TICK);
+        if (captures != null || bubbles != null) {
             var tickEvent = UIEvent.create(UIEvents.TICK);
-            if (captureTick != null) {
-                for (var uiEventListener : captureTick.getB()) {
+            if (captures != null) {
+                for (var uiEventListener : captures.getB()) {
                     uiEventListener.handleEvent(tickEvent);
                     if (tickEvent.laterPropagationStopped) break;
                 }
             }
-            if (bubbleTick != null) {
-                for (var uiEventListener : bubbleTick.getB()) {
+            if (bubbles != null) {
+                for (var uiEventListener : bubbles.getB()) {
                     uiEventListener.handleEvent(tickEvent);
                     if (tickEvent.laterPropagationStopped) break;
                 }
             }
         }
+    }
+
+    // valid implies valid for every descendant, so the walk can stop at the first stale one
+    private void invalidateSubtreeTicks() {
+        for (var element = this; element != null && element.subtreeTicksValid; element = element.parent) {
+            element.subtreeTicksValid = false;
+        }
+    }
+
+    private boolean hasTickWork() {
+        var culling = UISubtreeCulling.mode;
+        if (culling == UISubtreeCulling.Mode.OFF) return true;
+        ensureSubtreeTicks();
+        if (subtreeTicks) return true;
+        if (culling == UISubtreeCulling.Mode.ON) return false;
+        if (ticksWithin()) UISubtreeCulling.violated("tick work", this);
+        return true;
+    }
+
+    private void ensureSubtreeTicks() {
+        if (subtreeTicksValid) return;
+        var ticks = ticksItself();
+        for (var child : children) {
+            child.ensureSubtreeTicks();
+            ticks |= child.subtreeTicks;
+        }
+        subtreeTicks = ticks;
+        subtreeTicksValid = true;
+    }
+
+    private boolean ticksWithin() {
+        if (ticksItself()) return true;
+        for (var child : children) {
+            if (child.ticksWithin()) return true;
+        }
+        return false;
+    }
+
+    private boolean ticksItself() {
+        return (UISubtreeCulling.overrides(getClass()) & UISubtreeCulling.TICKS) != 0
+                || !captureListeners.getOrDefault(UIEvents.TICK, List.of()).isEmpty()
+                || !bubbleListeners.getOrDefault(UIEvents.TICK, List.of()).isEmpty();
     }
 
     /// Event
@@ -1647,6 +1736,9 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
             captureListeners.computeIfAbsent(eventType, k -> new ArrayList<>()).add(0, listener);
         } else {
             bubbleListeners.computeIfAbsent(eventType, k -> new ArrayList<>()).add(0, listener);
+        }
+        if (UIEvents.TICK.equals(eventType)) {
+            invalidateSubtreeTicks();
         }
         return this;
     }
@@ -1695,6 +1787,9 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
         }
         if (listeners != null) {
             listeners.remove(listener);
+        }
+        if (UIEvents.TICK.equals(eventType)) {
+            invalidateSubtreeTicks();
         }
     }
 
@@ -1980,8 +2075,49 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
      * <li> 2. Background Additional
      * <li> 3. Overlay
      * <li> 4. Children
+     *
+     * <p>When this element and all of its descendants lie outside the scissor box, nothing here would draw and
+     * the subtree is not visited at all. When they all lie inside it, none of them tests itself against it.
      */
     public final void drawInBackground(GUIContext guiContext) {
+        drawInBackground(guiContext, null, null);
+    }
+
+    /**
+     * {@code parentInside} is the scissor box the parent's subtree lies inside, if known, and {@code parentPose}
+     * the pose the parent drew its children under; the knowledge carries over while both are still current.
+     */
+    private void drawInBackground(GUIContext guiContext, @Nullable Rect parentInside, @Nullable Matrix4f parentPose) {
+        var culling = UISubtreeCulling.mode;
+        culledWithSubtree = false;
+        insideScissor = null;
+        if (culling != UISubtreeCulling.Mode.OFF) {
+            var scissor = guiContext.scissorStack.isEmpty() ? null : guiContext.scissorStack.top();
+            if (scissor != null && scissor == parentInside && guiContext.pose.last().pose() == parentPose) {
+                insideScissor = scissor;
+            } else {
+                var placement = placeSubtree(guiContext);
+                if (placement == SUBTREE_INSIDE) {
+                    insideScissor = scissor;
+                } else if (placement == SUBTREE_OUTSIDE) {
+                    if (culling == UISubtreeCulling.Mode.ON) {
+                        culledWithSubtree = true;
+                        return;
+                    }
+                    UISubtreeCulling.beginExpectingNothing();
+                    try {
+                        drawSubtree(guiContext);
+                    } finally {
+                        UISubtreeCulling.endExpectingNothing();
+                    }
+                    return;
+                }
+            }
+        }
+        drawSubtree(guiContext);
+    }
+
+    private void drawSubtree(GUIContext guiContext) {
         var display = taffyStyle.style.display;
         var opacity = style.opacity();
         if (display == TaffyDisplay.NONE || !isVisible() || opacity == 0) {
@@ -2004,7 +2140,15 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
             localToWorldCache = new Matrix4f(guiContext.pose.last().pose());
         }
 
-        isCulled = !isInsideTheScissorView(guiContext);
+        if (insideScissor == null || UISubtreeCulling.mode == UISubtreeCulling.Mode.VERIFY) {
+            isCulled = !isInsideTheScissorView(guiContext);
+            if (isCulled && insideScissor != null) UISubtreeCulling.misplaced(this);
+        } else {
+            isCulled = false;
+        }
+        if (!isCulled && UISubtreeCulling.expectingNothing()) {
+            UISubtreeCulling.violated("drawn", this);
+        }
         var hasOverlayClip = !style.overflowVisible() && getStyle().overflowClip() != IGuiTexture.EMPTY;
         var hasVisualLayer = !isCulled && (hasOverlayClip || opacity < 1);
 
@@ -2031,6 +2175,7 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
         var elementColor = style.color();
         var hasColor = elementColor != -1;
         if (hasColor) {
+            if (UISubtreeCulling.expectingNothing()) UISubtreeCulling.violated("flushed", this);
             guiContext.graphics.flush();
             guiContext.setElementColor(elementColor);
         }
@@ -2055,27 +2200,134 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
             var width = getSizeWidth();
             var height = getSizeHeight();
 
-            var corners = new Vector4f[]{
-                    new Vector4f(x, y, 0, 1),
-                    new Vector4f(x + width, y, 0, 1),
-                    new Vector4f(x, y + height, 0, 1),
-                    new Vector4f(x + width, y + height, 0, 1)
-            };
             float minX = Float.POSITIVE_INFINITY;
             float minY = Float.POSITIVE_INFINITY;
             float maxX = Float.NEGATIVE_INFINITY;
             float maxY = Float.NEGATIVE_INFINITY;
-            for (var corner : corners) {
-                trans.transform(corner);
+            var corner = CULL_CORNER;
+            for (int i = 0; i < 4; i++) {
+                trans.transform(corner.set((i & 1) == 0 ? x : x + width, i < 2 ? y : y + height, 0, 1));
                 minX = Math.min(minX, corner.x / corner.w);
                 minY = Math.min(minY, corner.y / corner.w);
                 maxX = Math.max(maxX, corner.x / corner.w);
                 maxY = Math.max(maxY, corner.y / corner.w);
             }
-            var aabb = Rect.of(Mth.floor(minX), Mth.floor(minY), Mth.ceil(maxX), Mth.ceil(maxY));
-            return aabb.isCollide(context.scissorStack.top());
+            var scissor = context.scissorStack.top();
+            return Mth.floor(minX) < scissor.right && Mth.ceil(maxX) > scissor.left
+                    && Mth.floor(minY) < scissor.down && Mth.ceil(maxY) > scissor.up;
         }
         return true;
+    }
+
+    // drawing only happens on the render thread
+    private static final Vector4f CULL_CORNER = new Vector4f();
+    // covers float rounding between these sums and the absolute positions a descendant culls itself with
+    private static final float SUBTREE_BOUNDS_MARGIN = 1;
+    private static final float SUBTREE_BOUNDS_LIMIT = 1e6f;
+
+    /**
+     * Whether this element was culled the last time its UI was drawn: its box lay outside the scissor box, or
+     * it was passed over together with an ancestor whose whole subtree did.
+     */
+    public boolean isCulled() {
+        if (isCulled) return true;
+        for (var element = this; element != null; element = element.parent) {
+            if (element.culledWithSubtree) return true;
+        }
+        return false;
+    }
+
+    // valid implies valid for every descendant, so the walk can stop at the first stale one
+    final void invalidateSubtreeBounds() {
+        for (var element = this; element != null && element.subtreeBoundsValid; element = element.parent) {
+            element.subtreeBoundsValid = false;
+        }
+    }
+
+    private void ensureSubtreeBounds() {
+        if (subtreeBoundsValid) return;
+        var x = getPositionX();
+        var y = getPositionY();
+        float minX = 0, minY = 0, maxX = getSizeWidth(), maxY = getSizeHeight();
+        var untransformed = style.transform2D().isIdentity();
+        var overrides = UISubtreeCulling.overrides(getClass());
+        // a culled element under a tint still flushes, and skipping would move that flush
+        var drawBounded = untransformed && style.color() == -1
+                && (overrides & UISubtreeCulling.DRAWS_OUTSIDE_BOX) == 0;
+        var hitBounded = untransformed && (overrides & UISubtreeCulling.HITS_OUTSIDE_BOX) == 0;
+        for (var child : children) {
+            child.ensureSubtreeBounds();
+            drawBounded &= child.subtreeDrawBounded;
+            hitBounded &= child.subtreeHitBounded;
+            var dx = child.getPositionX() - x;
+            var dy = child.getPositionY() - y;
+            minX = Math.min(minX, dx + child.subtreeMinX);
+            minY = Math.min(minY, dy + child.subtreeMinY);
+            maxX = Math.max(maxX, dx + child.subtreeMaxX);
+            maxY = Math.max(maxY, dy + child.subtreeMaxY);
+        }
+        subtreeMinX = minX;
+        subtreeMinY = minY;
+        subtreeMaxX = maxX;
+        subtreeMaxY = maxY;
+        subtreeDrawBounded = drawBounded;
+        subtreeHitBounded = hitBounded;
+        subtreeBoundsValid = true;
+    }
+
+    private static final int SUBTREE_PARTLY = 0, SUBTREE_OUTSIDE = 1, SUBTREE_INSIDE = 2;
+
+    /** Where this subtree lies against the scissor box: outside, inside, or partly or not known. */
+    private int placeSubtree(GUIContext context) {
+        if (context.scissorStack.isEmpty()) return SUBTREE_PARTLY;
+        var pose = context.pose.last().pose();
+        // a z-index translation must not move anything on screen
+        if (pose.m20() != 0 || pose.m21() != 0 || pose.m23() != 0
+                || pose.m03() != 0 || pose.m13() != 0 || pose.m33() != 1) {
+            return SUBTREE_PARTLY;
+        }
+        ensureSubtreeBounds();
+        if (!subtreeDrawBounded) return SUBTREE_PARTLY;
+        var x = getPositionX();
+        var y = getPositionY();
+        var left = x + subtreeMinX - SUBTREE_BOUNDS_MARGIN;
+        var top = y + subtreeMinY - SUBTREE_BOUNDS_MARGIN;
+        var right = x + subtreeMaxX + SUBTREE_BOUNDS_MARGIN;
+        var bottom = y + subtreeMaxY + SUBTREE_BOUNDS_MARGIN;
+        if (!withinSubtreeBoundsLimit(left, top, right, bottom)) return SUBTREE_PARTLY;
+        float xl = pose.m00() * left, xr = pose.m00() * right, xt = pose.m10() * top, xb = pose.m10() * bottom;
+        float yl = pose.m01() * left, yr = pose.m01() * right, yt = pose.m11() * top, yb = pose.m11() * bottom;
+        var minX = Math.min(xl, xr) + Math.min(xt, xb) + pose.m30();
+        var maxX = Math.max(xl, xr) + Math.max(xt, xb) + pose.m30();
+        var minY = Math.min(yl, yr) + Math.min(yt, yb) + pose.m31();
+        var maxY = Math.max(yl, yr) + Math.max(yt, yb) + pose.m31();
+        var scissor = context.scissorStack.top();
+        if (Mth.floor(minX) >= scissor.right || Mth.ceil(maxX) <= scissor.left
+                || Mth.floor(minY) >= scissor.down || Mth.ceil(maxY) <= scissor.up) {
+            // skipping would move the flushes of elements culled under a tint
+            return context.elementColor == -1 ? SUBTREE_OUTSIDE : SUBTREE_PARTLY;
+        }
+        // strictly inside: then every box in it, even an empty one, passes isInsideTheScissorView
+        return minX > scissor.left && maxX < scissor.right && minY > scissor.up && maxY < scissor.down
+                ? SUBTREE_INSIDE : SUBTREE_PARTLY;
+    }
+
+    private boolean isSubtreeAwayFrom(double mouseX, double mouseY) {
+        ensureSubtreeBounds();
+        if (!subtreeHitBounded) return false;
+        var x = getPositionX();
+        var y = getPositionY();
+        var left = x + subtreeMinX - SUBTREE_BOUNDS_MARGIN;
+        var top = y + subtreeMinY - SUBTREE_BOUNDS_MARGIN;
+        var right = x + subtreeMaxX + SUBTREE_BOUNDS_MARGIN;
+        var bottom = y + subtreeMaxY + SUBTREE_BOUNDS_MARGIN;
+        if (!withinSubtreeBoundsLimit(left, top, right, bottom)) return false;
+        return mouseX < left || mouseX > right || mouseY < top || mouseY > bottom;
+    }
+
+    private static boolean withinSubtreeBoundsLimit(float left, float top, float right, float bottom) {
+        return Math.abs(left) < SUBTREE_BOUNDS_LIMIT && Math.abs(top) < SUBTREE_BOUNDS_LIMIT
+                && Math.abs(right) < SUBTREE_BOUNDS_LIMIT && Math.abs(bottom) < SUBTREE_BOUNDS_LIMIT;
     }
 
     /**
@@ -2115,6 +2367,7 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
             var hasColor = currentColor != -1;
             // we roll back first
             if (hasColor) {
+                if (UISubtreeCulling.expectingNothing()) UISubtreeCulling.violated("flushed", this);
                 guiContext.graphics.flush();
                 guiContext.resetElementColor();
             }
@@ -2147,8 +2400,10 @@ public class UIElement implements IConfigurable, IPersistedSerializable, ILDLReg
     /** Draws the children, back to front by z-index. */
     protected void drawChildren(GUIContext guiContext) {
         var sortedChildren = getSafeSortedChildren();
+        var inside = insideScissor;
+        var pose = inside == null ? null : guiContext.pose.last().pose();
         for (int i = sortedChildren.length - 1; i >= 0; i--) {
-            sortedChildren[i].drawInBackground(guiContext);
+            sortedChildren[i].drawInBackground(guiContext, inside, pose);
         }
     }
 
