@@ -208,7 +208,9 @@ public abstract class WorldSceneRenderer {
             }
         }
         builder.discard();
-        MemoryUtil.memFree(((BufferBuilderAccessor) builder).getBuffer());
+        var accessor = (BufferBuilderAccessor) builder;
+        MemoryUtil.memFree(accessor.getBuffer());
+        accessor.setBuffer(null);
     }
 
     public WorldSceneRenderer setParticleManager(ParticleManager particleManager) {
@@ -334,7 +336,7 @@ public abstract class WorldSceneRenderer {
         if (blocks != null) {
             cancelCompile();
             // Snapshot so later mutations to the caller's collection don't race with the compile thread.
-            this.renderedBlocksMap.put(blocks, new RenderedBlocksEntry(Set.copyOf(blocks), renderHook));
+            this.renderedBlocksMap.put(blocks, new RenderedBlocksEntry(Collections.unmodifiableSet(new HashSet<>(blocks)), renderHook));
             updateRenderedBlocks();
         }
         return this;
