@@ -188,6 +188,7 @@ public class CustomBakedModel implements BakedModel {
     protected static Quad makeQuad(BakedQuad bq, LDLMetadataSection section, float offset) {
         Quad q = Quad.from(bq, offset);
         if (section.emissive) {
+            q.getBuilder().setAmbientOcclusion(false);
             q = q.setLight(15, 15);
         }
         return q;

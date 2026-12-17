@@ -381,6 +381,7 @@ public class Quad {
         builder.setDirection(this.builder.quadOrientation);
         builder.setTintIndex(this.builder.quadTint);
         builder.setShade(this.builder.applyDiffuseLighting);
+        builder.setHasAmbientOcclusion(this.builder.ambientOcclusion);
         builder.setSprite(this.uvs.getSprite());
         var format = DefaultVertexFormat.BLOCK;
 
@@ -465,6 +466,10 @@ public class Quad {
         @Setter
         private boolean applyDiffuseLighting;
 
+        @Getter
+        @Setter
+        private boolean ambientOcclusion = true;
+
         public final float[][] positions = new float[4][];
         public final float[][] uvs = new float[4][];
         public final int[][] uvs2 = new int[4][];
@@ -476,6 +481,7 @@ public class Quad {
             setQuadTint(baked.getTintIndex());
             setQuadOrientation(baked.getDirection());
             setApplyDiffuseLighting(baked.isShade());
+            setAmbientOcclusion(baked.hasAmbientOcclusion());
 
             var vertices = baked.getVertices();
             for (int i = 0; i < 4; i++) {
