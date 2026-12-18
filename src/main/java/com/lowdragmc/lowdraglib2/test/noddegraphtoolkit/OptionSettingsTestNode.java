@@ -18,8 +18,14 @@ public class OptionSettingsTestNode extends Node {
     public static final String DEFAULTED = "defaulted";
     public static final String LIMITED = "limited";
     /** Reads and writes a string as a plain string does, but only up to three characters. */
-    public static final Codec<String> LIMITED_CODEC = LDCodecs.validate(Codec.STRING,
-            s -> s.length() <= 3 ? DataResult.success(s) : DataResult.error(() -> "longer than 3: " + s));
+    public static final Codec<String> LIMITED_CODEC = LDCodecs.validate(Codec.STRING, OptionSettingsTestNode::upToThree);
+    public static final String READ_LIMITED = "read_limited";
+    /** As {@link #LIMITED_CODEC}, but checking only what it reads: it writes anything. */
+    public static final Codec<String> READ_LIMITED_CODEC = Codec.STRING.comapFlatMap(OptionSettingsTestNode::upToThree, s -> s);
+
+    private static DataResult<String> upToThree(String s) {
+        return s.length() <= 3 ? DataResult.success(s) : DataResult.error(() -> "longer than 3: " + s);
+    }
 
     @Override
     public Component getDisplayName() {
@@ -33,6 +39,7 @@ public class OptionSettingsTestNode extends Node {
         context.addOption(NOT_SAVED, Boolean.class).withDefaultValue(false);
         context.addOption(DEFAULTED, Boolean.class).withDefaultValue(false);
         context.addOption(LIMITED, Boolean.class).withDefaultValue(false);
+        context.addOption(READ_LIMITED, Boolean.class).withDefaultValue(false);
     }
 
     @Override
@@ -50,6 +57,9 @@ public class OptionSettingsTestNode extends Node {
         }
         if (on(LIMITED)) {
             p.withCodec(LIMITED_CODEC);
+        }
+        if (on(READ_LIMITED)) {
+            p.withCodec(READ_LIMITED_CODEC);
         }
         p.build();
     }
