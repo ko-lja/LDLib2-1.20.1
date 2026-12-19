@@ -1,14 +1,11 @@
-## v2.3.6
-* Backported changes from upstream v2.2.50
-  * Added layered asset files: a namespace's files are read from the game directory's `ldlib2/assets/<namespace>/`, then resource packs, then mod jars, so assets a mod ships can be browsed and referenced; they are read-only, and a copy saved into your folder overrides them
-  * Added asset mounts (`-Dldlib2.assets.<namespace>=<folder>`, `AssetMounts`) to keep a namespace in a folder of its own, such as a mod's source folder in dev, and file dialogs over several root folders
-  * Added UI draw batching: draws that do not overlap are merged with identical output, e.g. a large node graph goes from 2126 to 136 draw calls per frame and a page of widgets from 896 to 6. Turn it off with the client config `rendering.uiBatching`; custom render types can join through `UIBatching`
-  * Improved large UIs by skipping off-screen subtrees when drawing and hit testing and idle subtrees when ticking, so long trees and lists draw and tick many times faster
-  * Improved resizing resource views to keep their cells and thumbnails instead of rebuilding them
-  * Fixed a scene renderer released mid-frame making the UI drawn after it go missing
-  * Fixed server tick listeners throwing when only one propagation phase listens
-  * Fixed multi-selection issues in resource views: stale panels and no undo after deleting loaded resources together, Shift+click ranges, keyboard focus after a rename, the marquee offset, and Delete in the resource selector
-  * Fixed a new or pasted graph variable taking a name another variable had been renamed to
-* Backported changes from upstream v2.2.51
-  * Fixed clicking a container UI outside the container's bounds throwing the carried item, whether or not an element there took the click
-  * Fixed configurator edits in the editor's undo history: a list item edit recorded as two entries, separate edits of one row merged into one, and pasting onto vector rows not recorded
+## v2.3.7
+* Fixed emissive faces of custom models being darkened by ambient occlusion, and quads rebuilt by LDLib2 ignoring their model's ambient occlusion setting
+* Fixed a JVM crash from a scene renderer freeing its buffer twice (seen with ModernFix), and slow copying of large block sets in `WorldSceneRenderer`
+* Backported changes from upstream v2.2.52
+  * Added JOML double vectors (`Vector2d`, `Vector3d`, `Vector4d`) to synced and persisted fields, configurators and graph ports, with codecs in `LDLibExtraCodecs`
+  * Added `GraphModel#adaptConstantValue` to convert a port's value when its type changes to one the value no longer fits; by default such a port resets to its default
+  * Added `TypeHandleHelpers.setCustomCodec`, a codec every constant of a type persists with, so constant nodes and variables keep values outside the class the type resolves to
+  * Fixed graph ports falling out of step with a node definition that changes their type, codec, default or serialization (from an option or a newer version of the node): retyped ports losing their settings or misreading their saved value on load, and values saved before a port had a codec failing to load and costing the port its wires
+  * Fixed loaded ports losing their wires over a stale or unreadable saved default; a port's default is now always its definition's, and a saved value the port's codec rejects resets it to that default
+  * Fixed nested objects in the scene editor being ticked, drawn and sent mouse events once more for every ancestor
+  * Fixed parallel UI test runs sharing the OS clipboard, reading each other's copies and overwriting the user's
