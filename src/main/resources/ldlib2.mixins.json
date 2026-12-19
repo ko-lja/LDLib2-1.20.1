@@ -41,6 +41,7 @@
     "shader.ShaderInstanceMixin",
     "shader.VertexBufferMixin",
     "ui.AbstractContainerScreenMixin",
+    "ui.ClipboardManagerMixin",
     "ui.GuiGraphicsMixin",
     "ui.KeyboardHandlerMixin",
     "ui.MouseHandlerMixin",

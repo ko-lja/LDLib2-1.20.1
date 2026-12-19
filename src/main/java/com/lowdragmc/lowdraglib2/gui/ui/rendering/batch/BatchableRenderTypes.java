@@ -13,14 +13,15 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Set;
 
 /**
- * Decides which render types the UI batcher may defer and merge: vanilla GUI and text types by identity, and
- * types marked through {@link UIBatching#batchable}, whose Javadoc lists what a marked type must meet.
+ * Decides which render types the UI batcher may defer and merge: vanilla GUI and text types and Forge's text
+ * types by identity, and types marked through {@link UIBatching#batchable}, whose Javadoc lists what a marked type
+ * must meet.
  */
 @ApiStatus.Internal
 @OnlyIn(Dist.CLIENT)
 public final class BatchableRenderTypes {
     private static final byte UNKNOWN = 0, YES = 1, NO = 2;
-    private static final Set<String> FORGE_TEXT_NAMES = Set.of("forge_text", "text_intensity", "forge_text_see_through");
+    private static final Set<String> TEXT_NAMES = Set.of("forge_text", "text_intensity", "forge_text_see_through");
 
     private BatchableRenderTypes() {
     }
@@ -67,7 +68,7 @@ public final class BatchableRenderTypes {
             return true;
         }
         if (!(type instanceof CompositeRenderTypeAccessor composite)) return false;
-        if (!FORGE_TEXT_NAMES.contains(((RenderStateShardAccessor) type).ldlib2$getName())) return false;
+        if (!TEXT_NAMES.contains(((RenderStateShardAccessor) type).ldlib2$getName())) return false;
         var textureState = ((CompositeStateAccessor) (Object) composite.ldlib2$getState()).ldlib2$getTextureState();
         var texture = ((EmptyTextureStateShardAccessor) textureState).ldlib2$cutoutTexture();
         if (texture.isEmpty()) return false;

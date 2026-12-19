@@ -52,10 +52,13 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import dev.vfyjxf.taffy.style.FlexWrap;
 import dev.vfyjxf.taffy.style.TaffyPosition;
+import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -137,6 +140,8 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
             ThirdPartyRenderTypes.PROBLEMS.clear();
             ThirdPartyRenderTypes.probes = 0;
         }, UIBatchingEquivalenceScenario::checkDrawVertices);
+        scene(s, "vanilla_text", UIBatchingEquivalenceScenario::vanillaTextScene, ctx -> {},
+                UIBatchingEquivalenceScenario::checkVanillaText);
 
         worldScene(s, "scene_perspective", ctx -> worldScene(ctx, false, false, true));
         worldScene(s, "scene_ortho", ctx -> worldScene(ctx, false, true, false));
@@ -161,9 +166,11 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
             g.closeScreen();
         });
 
-        legacy(s, "legacy sdf rect", "sdf", ctx -> sdfScene(ctx, true), UIBatchingEquivalenceScenario::useSdf);
+        // the legacy rect transforms its corners on the GPU, the new one on the CPU to batch them: a rotated corner
+        // landing on a rasterizer snapping boundary may round the other way, one level off along that edge
+        legacy(s, "legacy sdf rect", "sdf", ctx -> sdfScene(ctx, true), UIBatchingEquivalenceScenario::useSdf, 1);
         legacy(s, "legacy tiled sprite", "sprite", ctx -> UIRenderBenchScenario.spriteScene(ctx, true),
-                UIRenderBenchScenario::useSprites);
+                UIRenderBenchScenario::useSprites, 0);
 
         s.teardown("default pipeline, live clock and test textures", ctx -> {
             UIDrawBatcher.setOverride(null);
@@ -197,10 +204,10 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
 
     /**
      * Compares a texture's pre-batching implementation, drawn immediately, with its current one drawn both ways.
-     * {@code use} switches every texture of the scene between the two.
+     * {@code use} switches every texture of the scene between the two; {@code tolerance} is the channel delta allowed.
      */
     private static void legacy(ScenarioBuilder s, String group, String name, Function<TestContext, ModularUI> factory,
-                               BiConsumer<TestContext, Boolean> use) {
+                               BiConsumer<TestContext, Boolean> use, int tolerance) {
         s.group(group, g -> {
             g.openModularUI(name + "_legacy", factory)
                     .awaitScreen(ModularUIScreen.class)
@@ -217,11 +224,13 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
                     .step("immediate, new " + name, ctx -> use.accept(ctx, false))
                     .frames(SETTLE_FRAMES)
                     .step("new " + name + " matches legacy drawn immediately",
-                            ctx -> expectSame(ctx, name + "_legacy_vs_new_immediate", ctx.get("legacy_ref"), grab()))
+                            ctx -> expectSame(ctx, ctx.scenarioName(), name + "_legacy_vs_new_immediate",
+                                    ctx.get("legacy_ref"), grab(), tolerance))
                     .step("batched, new " + name, ctx -> UIDrawBatcher.setOverride(true))
                     .frames(SETTLE_FRAMES)
                     .step("batched " + name + " matches legacy",
-                            ctx -> expectSame(ctx, name + "_legacy_vs_new_batched", ctx.get("legacy_ref"), grab()))
+                            ctx -> expectSame(ctx, ctx.scenarioName(), name + "_legacy_vs_new_batched",
+                                    ctx.get("legacy_ref"), grab(), tolerance))
                     .step("release", ctx -> {
                         ctx.state().remove("legacy_ref");
                         UIDrawBatcher.setOverride(null);
@@ -260,6 +269,24 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
                 problems.size() + " " + problems.stream().distinct().limit(3).toList());
         ctx.check("third_party: DrawVertices refuses reads once DrawBounds#compute returned",
                 probes > 0 && ThirdPartyRenderTypes.keptViewRefused());
+    }
+
+    private static void checkVanillaText(TestContext ctx) {
+        var types = new ArrayList<RenderType>();
+        var builder = Tesselator.getInstance().getBuilder();
+        builder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP);
+        for (var mode : Font.DisplayMode.values()) {
+            Minecraft.getInstance().font.drawInBatch("A生", 0, 0, 0xFFFFFFFF, false, new Matrix4f(), type -> {
+                types.add(type);
+                return builder;
+            }, mode, 0, LightTexture.FULL_BRIGHT);
+        }
+        var mesh = builder.endOrDiscardIfEmpty();
+        if (mesh != null) mesh.release();
+        var refused = types.stream().filter(type -> !UIBatching.isBatchable(type))
+                .map(UIRenderProfiler::renderTypeName).distinct().toList();
+        ctx.check("vanilla_text: every type Minecraft's font draws with is batchable",
+                !types.isEmpty() && refused.isEmpty(), "none refused", types.size() + " draws, refused " + refused);
     }
 
     /**
@@ -438,20 +465,31 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
     }
 
     private static void expectSame(TestContext ctx, String label, int[] expected, int[] actual) {
-        expectSame(ctx, ctx.scenarioName(), label, expected, actual);
+        expectSame(ctx, ctx.scenarioName(), label, expected, actual, 0);
     }
 
-    /** Checks two frames are identical and writes both plus a diff, under {@code scenario}, when they are not. */
     static void expectSame(TestContext ctx, String scenario, String label, int[] expected, int[] actual) {
+        expectSame(ctx, scenario, label, expected, actual, 0);
+    }
+
+    /**
+     * Checks no channel of two frames differs by more than {@code tolerance}, and writes both plus a diff, under
+     * {@code scenario}, when one does.
+     */
+    static void expectSame(TestContext ctx, String scenario, String label, int[] expected, int[] actual,
+                           int tolerance) {
         ctx.require(label + ": frames have the same size", expected.length == actual.length);
-        int changed = 0, maxDelta = 0;
+        int changed = 0, beyond = 0, maxDelta = 0;
         int x0 = Integer.MAX_VALUE, y0 = Integer.MAX_VALUE, x1 = -1, y1 = -1;
         for (int i = 0; i < expected.length; i++) {
             if (expected[i] == actual[i]) continue;
             changed++;
+            int delta = 0;
             for (int shift = 0; shift < 32; shift += 8) {
-                maxDelta = Math.max(maxDelta, Math.abs(((expected[i] >>> shift) & 0xFF) - ((actual[i] >>> shift) & 0xFF)));
+                delta = Math.max(delta, Math.abs(((expected[i] >>> shift) & 0xFF) - ((actual[i] >>> shift) & 0xFF)));
             }
+            maxDelta = Math.max(maxDelta, delta);
+            if (delta > tolerance) beyond++;
             int x = i % width, y = i / width;
             x0 = Math.min(x0, x);
             y0 = Math.min(y0, y);
@@ -459,15 +497,18 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
             y1 = Math.max(y1, y);
         }
         if (changed > 0) {
+            ctx.log("%s: %d pixels differ, max channel delta %d, within x=[%d,%d] y=[%d,%d]"
+                    .formatted(label, changed, maxDelta, x0, x1, y0, y1));
+        }
+        if (beyond > 0) {
             var dir = ctx.outDir().resolve("screenshots").resolve(scenario);
             write(dir.resolve(label + "_expected.png"), expected, null);
             write(dir.resolve(label + "_actual.png"), actual, null);
             write(dir.resolve(label + "_diff.png"), expected, actual);
             ctx.attach(label + "_diff", dir.resolve(label + "_diff.png").toString());
-            ctx.log("%s: %d pixels differ, max channel delta %d, within x=[%d,%d] y=[%d,%d]"
-                    .formatted(label, changed, maxDelta, x0, x1, y0, y1));
         }
-        ctx.check(label + ": identical pixels", changed == 0, 0, changed);
+        ctx.check(label + (tolerance == 0 ? ": identical pixels" : ": pixels within " + tolerance), beyond == 0, 0,
+                beyond);
     }
 
     private static void write(Path path, int[] pixels, int[] other) {
@@ -730,6 +771,51 @@ public class UIBatchingEquivalenceScenario implements UIScenario {
             if (i % 5 == 4) element.layout(layout -> layout.marginLeft(-18));
             element.style(style -> style.backgroundTexture(texture));
             element.addChild(new Label().setText("tp " + i));
+            root.addChild(element);
+        }
+        return UIRenderBenchScenario.themed(ctx, root);
+    }
+
+    /**
+     * Text drawn with Minecraft's font, which Forge gives render types of its own, between fills that cover it
+     * and are covered by it, in every display mode, styled and on a second glyph page, next to LDLib's own labels.
+     */
+    private static ModularUI vanillaTextScene(TestContext ctx) {
+        var root = new UIElement();
+        root.layout(layout -> layout.flexDirection(FlexDirection.ROW).flexWrap(FlexWrap.WRAP).paddingAll(6).gapAll(4));
+        var font = Minecraft.getInstance().font;
+        for (int i = 0; i < 60; i++) {
+            int color = 0xFF000000 | (i * 0x3C6EF3 & 0xFFFFFF);
+            int index = i;
+            IGuiTexture texture = (graphics, mouseX, mouseY, x, y, width, height, partialTicks) -> {
+                int left = (int) x, top = (int) y, right = (int) (x + width), bottom = (int) (y + height);
+                graphics.fill(left, top, right, bottom, 0xC0101010);
+                graphics.fill(left + 1, bottom - 6, left + 1 + (index * 7) % (right - left - 2), bottom - 1, color);
+                switch (index % 4) {
+                    case 0 -> graphics.drawString(font, "HP " + index, left + 2, top + 2, 0xFFFFFFFF);
+                    case 1 -> graphics.drawString(font, Component.literal("生命 " + index)
+                            .withStyle(ChatFormatting.BOLD), left + 2, top + 2, color, false);
+                    case 2 -> {
+                        font.drawInBatch("see " + index, left + 2, top + 2, 0xFFFFFF00, true,
+                                graphics.pose().last().pose(), graphics.bufferSource(), Font.DisplayMode.SEE_THROUGH,
+                                0, LightTexture.FULL_BRIGHT);
+                        graphics.flush();
+                    }
+                    default -> {
+                        font.drawInBatch(Component.literal("off " + index).withStyle(ChatFormatting.ITALIC),
+                                left + 2, top + 2, 0xFF80FFFF, false, graphics.pose().last().pose(),
+                                graphics.bufferSource(), Font.DisplayMode.POLYGON_OFFSET, 0, LightTexture.FULL_BRIGHT);
+                        graphics.flush();
+                    }
+                }
+                graphics.fill(left + 12, top + 4, left + 22, top + 14, 0x80FF4040);
+                graphics.drawString(font, String.valueOf(index % 10), right - 8, bottom - 10, 0xFFFFFFFF);
+            };
+            var element = new UIElement();
+            element.layout(layout -> layout.width(70).height(34));
+            if (i % 5 == 4) element.layout(layout -> layout.marginLeft(-18));
+            element.style(style -> style.backgroundTexture(texture));
+            element.addChild(new Label().setText("sdf " + i));
             root.addChild(element);
         }
         return UIRenderBenchScenario.themed(ctx, root);
