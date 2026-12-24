@@ -62,10 +62,16 @@ public final class ModularUIEMIHandlers {
         return event.customData instanceof EmiStackInteraction interaction ? interaction : null;
     }
 
+    private static EmiIngredient unwrap(EmiIngredient dragged) {
+        var stacks = dragged.getEmiStacks();
+        return (stacks.size() == 1) ? stacks.get(0) : dragged;
+    }
+
     public final static EmiDragDropHandler<Screen> DRAG_DROP_HANDLER = new EmiDragDropHandler<>() {
 
         @Override
         public boolean dropStack(Screen screen, EmiIngredient stack, int x, int y) {
+            var dragged = unwrap(stack);
             for (var child : screen.children()) {
                 if (child instanceof IModularUIHolder holder && holder.getModularUI() != null) {
                     var mui = holder.getModularUI();
@@ -73,7 +79,7 @@ public final class ModularUIEMIHandlers {
                     event.target = mui.ui.rootElement;
                     event.x = x;
                     event.y = y;
-                    event.customData = stack;
+                    event.customData = dragged;
                     if (UIEventDispatcher.dispatchAllChildren(event)) {
                         return true;
                     }
@@ -84,7 +90,7 @@ public final class ModularUIEMIHandlers {
 
         @Override
         public void render(Screen screen, EmiIngredient dragged, GuiGraphics draw, int mouseX, int mouseY, float delta) {
-            var handler = new EMIDragDropHandler(dragged);
+            var handler = new EMIDragDropHandler(unwrap(dragged));
             for (var child : screen.children()) {
                 if (child instanceof IModularUIHolder holder && holder.getModularUI() != null) {
                     var mui = holder.getModularUI();
