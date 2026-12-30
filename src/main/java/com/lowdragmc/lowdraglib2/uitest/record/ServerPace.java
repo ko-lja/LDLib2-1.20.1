@@ -7,7 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * Holds a take back while the integrated server catches up with video time. A take can render several
+ * Holds a take back while the integrated server catches up with the game time of the video. A take can render several
  * times faster than real time; without this the server would fall behind and whatever it drives (synced
  * values, block entities) would lag in the video.
  *
@@ -23,15 +23,15 @@ final class ServerPace {
     private long baseTicks = -1;
     private double baseSeconds;
 
-    void await(@Nullable MinecraftServer server, boolean paused, double videoSeconds) {
+    void await(@Nullable MinecraftServer server, boolean paused, double gameSeconds) {
         if (server == null) return;
         if (baseTicks < 0 || paused) {
-            rebase(server, videoSeconds);
+            rebase(server, gameSeconds);
             return;
         }
-        long expected = baseTicks + (long) ((videoSeconds - baseSeconds) * SharedConstants.TICKS_PER_SECOND);
+        long expected = baseTicks + (long) ((gameSeconds - baseSeconds) * SharedConstants.TICKS_PER_SECOND);
         if (expected - server.getTickCount() > MAX_BEHIND) {
-            rebase(server, videoSeconds);
+            rebase(server, gameSeconds);
             return;
         }
         long deadline = System.nanoTime() + MAX_WAIT_NANOS;
@@ -40,8 +40,8 @@ final class ServerPace {
         }
     }
 
-    private void rebase(MinecraftServer server, double videoSeconds) {
+    private void rebase(MinecraftServer server, double gameSeconds) {
         baseTicks = server.getTickCount();
-        baseSeconds = videoSeconds;
+        baseSeconds = gameSeconds;
     }
 }
