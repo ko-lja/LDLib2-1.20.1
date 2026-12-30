@@ -53,6 +53,7 @@
     "ui.render.ShaderInstanceRenderMixin",
     "ui.render.TextureManagerMixin",
     "ui.render.VertexBufferMixin",
+    "uitest.CameraMixin",
     "uitest.InputConstantsMixin",
     "uitest.TimerMixin",
     "uitest.WindowMixin"
