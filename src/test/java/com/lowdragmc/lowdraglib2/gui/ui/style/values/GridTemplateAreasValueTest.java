@@ -1,6 +1,9 @@
 package com.lowdragmc.lowdraglib2.gui.ui.style.values;
 
+import com.lowdragmc.lowdraglib2.compat.codec.LDCodecs;
 import com.lowdragmc.lowdraglib2.gui.ui.data.GridTemplateAreas;
+import com.lowdragmc.lowdraglib2.gui.ui.layout.TaffyCodecs;
+import com.mojang.serialization.JsonOps;
 import dev.vfyjxf.taffy.style.GridTemplateArea;
 import org.junit.jupiter.api.Test;
 
@@ -192,6 +195,20 @@ class GridTemplateAreasValueTest {
         assertEquals(1, fitted.columnCount());
         assertEquals(new GridTemplateAreas(List.of(), 0, 0), GridTemplateAreas.EMPTY);
         assertEquals(fitted, new GridTemplateAreas(areas.areas(), 0, 0));
+    }
+
+    @Test
+    void storedAreasComeBackTheSame() {
+        var areas = GridTemplateAreasValue.parse("\"header header .\" \"nav main .\"");
+        var tag = LDCodecs.getOrThrow(TaffyCodecs.GRID_TEMPLATE_AREAS_CODEC.encodeStart(JsonOps.INSTANCE, areas));
+        assertEquals(areas, LDCodecs.getOrThrow(TaffyCodecs.GRID_TEMPLATE_AREAS_CODEC.parse(JsonOps.INSTANCE, tag)));
+    }
+
+    @Test
+    void areasStoredAsAListAreStillRead() {
+        var areas = GridTemplateAreasValue.parse("\"header header\" \"nav main\"");
+        var tag = LDCodecs.getOrThrow(TaffyCodecs.GRID_TEMPLATE_AREA_CODEC.listOf().encodeStart(JsonOps.INSTANCE, areas.areas()));
+        assertEquals(areas, LDCodecs.getOrThrow(TaffyCodecs.GRID_TEMPLATE_AREAS_CODEC.parse(JsonOps.INSTANCE, tag)));
     }
 
     // Helper method to find an area by name
