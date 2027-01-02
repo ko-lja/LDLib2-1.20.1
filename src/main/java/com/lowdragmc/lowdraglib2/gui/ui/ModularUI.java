@@ -1,5 +1,6 @@
 package com.lowdragmc.lowdraglib2.gui.ui;
 
+import com.google.common.collect.Lists;
 import com.lowdragmc.lowdraglib2.LDLib2;
 import com.lowdragmc.lowdraglib2.Platform;
 import com.lowdragmc.lowdraglib2.gui.ColorPattern;
@@ -9,6 +10,8 @@ import com.lowdragmc.lowdraglib2.gui.holder.ModularUIScreen;
 import com.lowdragmc.lowdraglib2.gui.ui.data.ScreenBackground;
 import com.lowdragmc.lowdraglib2.gui.ui.debugger.UIDebugger;
 import com.lowdragmc.lowdraglib2.gui.ui.debugger.UIDebuggerWindow;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.lowdragmc.lowdraglib2.gui.ui.style.HierarchicalStyleMatcher;
 import com.lowdragmc.lowdraglib2.gui.ui.style.PropertyRegistry;
 import com.lowdragmc.lowdraglib2.utils.animation.AnimationEngine;
@@ -131,6 +134,9 @@ public class ModularUI {
     private final DragHandler dragHandler = new DragHandler(this);
     @Getter
     private long tickCounter = 0;
+    /** How often a button, a key or the wheel has been used on this UI. */
+    @Getter
+    private long inputCounter = 0;
     @Getter
     private Matrix4f lastDrawPose = new Matrix4f();
     // Element registry for fast retrieval
@@ -154,6 +160,14 @@ public class ModularUI {
     private boolean drawTooltips = true;
     @Getter @Setter
     private boolean drawDrag = true;
+    /**
+     * Whether this UI draws its tooltips while the cursor carries an item, which only happens on a container screen.
+     * {@code false} by default, like in vanilla containers: nothing is drawn next to the carried item, neither a
+     * tooltip nor the texture of a running drag. May be changed at any time and applies from the next frame on.
+     * {@link #isDrawTooltips()} still has to be {@code true} for tooltips and {@link #isDrawDrag()} for the drag texture.
+     */
+    @Getter @Setter
+    private boolean drawTooltipsWhileCarrying = false;
     @Nullable
     @Getter
     private UIElement lastHoveredElement;
@@ -177,6 +191,11 @@ public class ModularUI {
     private float lastMouseX, lastMouseY, lastMouseDownX, lastMouseDownY;
     @Getter @Nullable
     private UIElement focusedElement = null;
+    /** From the root down to it, as it was when it got the focus. */
+    private List<UIElement> focusedPath = List.of();
+    /** From the one opened first to the one on top. */
+    private final List<Popup> openPopups = new ArrayList<>();
+    private long gesture;
     private final List<Rect2i> extraAreas = new ArrayList<>();
 
     // hover tips
@@ -576,8 +595,8 @@ public class ModularUI {
                 layout.height(size.getHeight());
             });
         }
-        var isRelative = Optional.ofNullable(ui.rootElement.getStyleBag().computeCandidate(LayoutProperties.POSITION))
-                .orElse(TaffyPosition.RELATIVE) != TaffyPosition.ABSOLUTE;
+        var isRelative = !Optional.ofNullable(ui.rootElement.getStyleBag().computeCandidate(LayoutProperties.POSITION))
+                .orElse(TaffyPosition.RELATIVE).isOutOfFlow();
         var width = Optional.ofNullable(ui.rootElement.getStyleBag().computeCandidate(LayoutProperties.WIDTH))
                 .orElseGet(TaffyDimension::auto);
         var height = Optional.ofNullable(ui.rootElement.getStyleBag().computeCandidate(LayoutProperties.HEIGHT))
@@ -764,6 +783,7 @@ public class ModularUI {
 
         var lastFocusedElement = focusedElement;
         focusedElement = element;
+        focusedPath = element == null ? List.of() : List.copyOf(element.getStructurePath());
 
         if (lastFocusedElement != null) {
             lastFocusedElement.removeClass("__focused__");
@@ -786,6 +806,99 @@ public class ModularUI {
             }
         }
 
+        gesture++;
+        if (focusedElement == element) tellPopups(lastFocusedElement);
+    }
+
+    /**
+     * Whatever was removed while it had the focus, such as a field that is gone once its text is entered, leaves it to
+     * what it was in: keys would go nowhere. Asked when there is a key, as an element may only be on the move before.
+     */
+    private void returnLostFocus() {
+        if (focusedElement == null || focusedElement.getModularUI() == this) return;
+        for (var element : Lists.reverse(focusedPath)) {
+            if (element.getModularUI() == this && element.isFocusable() && element.isActiveInHierarchy()) {
+                requestFocus(element);
+                return;
+            }
+        }
+        clearFocus();
+    }
+
+    private void tellPopups(@Nullable UIElement from) {
+        var to = focusedElement;
+        for (int i = openPopups.size() - 1; i >= 0; i--) {
+            if (i < openPopups.size()) openPopups.get(i).focusMoved(from, to);
+            // whoever took it has told the rest
+            if (focusedElement != to) return;
+        }
+    }
+
+    List<Popup> openPopups() {
+        return openPopups;
+    }
+
+    /** The innermost popup that is open and has the element in it. */
+    @Nullable
+    public Popup popupOf(@Nullable UIElement element) {
+        Popup found = null;
+        if (element == null) return null;
+        for (var popup : openPopups) {
+            if (popup.owns(element) && (found == null || found.element.isAncestorOf(popup.element))) found = popup;
+        }
+        return found;
+    }
+
+    /** Whether Esc is for a popup that is open and not for the screen. */
+    public boolean isEscapeTaken() {
+        for (var popup : openPopups) {
+            if (popup.takesEscape() && popup.contains(focusedElement)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Counts what the user does: a press of the mouse with the drag that follows, and what is typed into one field, are
+     * one gesture each. A history merges the changes of one gesture into one step.
+     */
+    public long getGesture() {
+        return gesture;
+    }
+
+    /** What changes from here on is a step of its own, e.g. because of a key that acts right away. */
+    public void nextGesture() {
+        gesture++;
+    }
+
+    /**
+     * Gives the focus to the text field after (or before) the focused one, in the popup, dialog or else the whole UI it
+     * is in, and selects its text.
+     *
+     * @return false if there is no other
+     */
+    public boolean focusNextField(boolean backwards) {
+        if (!(focusedElement instanceof TextField from)) return false;
+        var popup = popupOf(from);
+        while (popup != null && popup.element == from) popup = popup.outer();
+        var fields = new ArrayList<TextField>();
+        collectFields(popup == null ? ui.rootElement : popup.element, fields);
+        int at = fields.indexOf(from);
+        if (at < 0 || fields.size() < 2) return false;
+        var next = fields.get(Math.floorMod(at + (backwards ? -1 : 1), fields.size()));
+        next.focus();
+        next.selectAll();
+        for (var parent = next.getParent(); parent != null; parent = parent.getParent()) {
+            if (parent instanceof ScrollerView scroller) scroller.scrollToChild(next);
+        }
+        return true;
+    }
+
+    private static void collectFields(UIElement element, List<TextField> fields) {
+        if (!element.isDisplayed() || !element.isVisible() || !element.isActive()) return;
+        if (element instanceof TextField field) fields.add(field);
+        for (var child : element.getChildren()) {
+            collectFields(child, fields);
+        }
     }
 
     @OnlyIn(Dist.CLIENT)
@@ -1265,6 +1378,7 @@ public class ModularUI {
 
         @Override
         public boolean mouseClicked(double mouseX, double mouseY, int button) {
+            inputCounter++;
             // Picking comes first and swallows the press: in focus mode the pointer is an inspector,
             // and inspecting a button is not supposed to also press it. Handled here rather than in
             // whatever host is showing this UI, because since the debugger became a window of its own
@@ -1273,6 +1387,7 @@ public class ModularUI {
                 uiDebuggerCache.pickHovered();
                 return true;
             }
+            gesture++;
             lastMouseDownX = (float) mouseX;
             lastMouseDownY = (float) mouseY;
             lastMouseDownButton = button;
@@ -1308,6 +1423,7 @@ public class ModularUI {
 
         @Override
         public boolean mouseReleased(double mouseX, double mouseY, int button) {
+            inputCounter++;
             // The other half of the swallowed press. Without it the release still lands, and against
             // whatever element the last real click remembered — which fires a CLICK on it, so
             // inspecting a button you had already pressed once would press it again.
@@ -1388,6 +1504,7 @@ public class ModularUI {
 
         @Override
         public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+            inputCounter++;
             var current = getLastHoveredElement();
             if (current != null) {
                 var event = UIEvent.create(UIEvents.MOUSE_WHEEL);
@@ -1460,6 +1577,8 @@ public class ModularUI {
 
         @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            inputCounter++;
+            returnLostFocus();
             if (allowDebugMode && keyCode == GLFW.GLFW_KEY_F3) {
                 var target = debugTargetAtFocus();
                 target.enableDebugger(!target.debugMode);
@@ -1492,6 +1611,10 @@ public class ModularUI {
                 event.target = focusedElement;
                 UIEventDispatcher.dispatchEvent(event);
                 hasHandler = event.hasHandler;
+                if (keyCode == GLFW.GLFW_KEY_TAB && !event.propagationStopped && !KeyState.isCtrlDown() && !KeyState.isAltDown()
+                        && focusNextField(KeyState.isShiftDown())) {
+                    return true;
+                }
                 // This table is the fallback for UIs with no keymap of their own. Once a keymap has seen
                 // the key it owns the outcome - whether it ran something, or deliberately has nothing
                 // bound to that chord any more - and this table firing as well would either run the
@@ -1563,6 +1686,7 @@ public class ModularUI {
          *              what decides if the key press is kept from the game.
          */
         public boolean dispatchCommand(String command, int keyCode, int scanCode, int modifiers, boolean taken) {
+            returnLostFocus();
             if (focusedElement != null) {
                 var event = createExecuteCommandEvent(command, keyCode, scanCode, modifiers);
                 event.target = focusedElement;
@@ -1606,6 +1730,7 @@ public class ModularUI {
 
         @Override
         public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
+            inputCounter++;
             if (focusedElement != null) {
                 var event = UIEvent.create(UIEvents.KEY_UP);
                 event.keyCode = keyCode;
@@ -1620,6 +1745,7 @@ public class ModularUI {
 
         @Override
         public boolean charTyped(char codePoint, int modifiers) {
+            inputCounter++;
             if (focusedElement != null) {
                 var event = UIEvent.create(UIEvents.CHAR_TYPED);
                 event.codePoint = codePoint;
@@ -1740,11 +1866,11 @@ public class ModularUI {
                 uiDebuggerCache.renderHostOverlay(guiGraphics, (int) lastMouseX, (int) lastMouseY);
             }
 
-            if (screen instanceof AbstractContainerScreen<?> containerScreen && !containerScreen.getMenu().getCarried().isEmpty()) {
+            if (!drawTooltipsWhileCarrying && screen instanceof AbstractContainerScreen<?> containerScreen
+                    && !containerScreen.getMenu().getCarried().isEmpty()) {
                 return;
             }
 
-            // Do not render tooltips if carried item is existing
             if (drawDrag && dragHandler.isDragging() && dragHandler.dragTexture != null) {
                 dragHandler.dragTexture.draw(guiGraphics, lastMouseX, lastMouseY, lastMouseX + dragHandler.offsetX, lastMouseY + dragHandler.offsetY, dragHandler.width, dragHandler.height, partialTick);
             }

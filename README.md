@@ -96,7 +96,7 @@ dependencies {
     modImplementation "com.lowdragmc.ldlib2:ldlib2-compose-1.20.1:20.1.1.0" // optional
     // ModDevGradle does not resolve transitives of remapped dependencies; only needed if your code touches APIs that expose these
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib:2.1.20"
-    compileOnly "dev.vfyjxf:taffy:1.1.5"
+    compileOnly "dev.vfyjxf:taffy:1.2.0"
 }
 ```
 

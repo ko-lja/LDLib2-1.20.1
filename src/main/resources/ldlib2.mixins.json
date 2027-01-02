@@ -52,7 +52,11 @@
     "ui.render.RenderTypeMixin",
     "ui.render.ShaderInstanceRenderMixin",
     "ui.render.TextureManagerMixin",
-    "ui.render.VertexBufferMixin"
+    "ui.render.VertexBufferMixin",
+    "uitest.CameraMixin",
+    "uitest.InputConstantsMixin",
+    "uitest.TimerMixin",
+    "uitest.WindowMixin"
   ],
   "mixins": [
     "BlockEntityMixin",

@@ -173,6 +173,40 @@ public class GraphSubgraphTest {
         helper.succeed();
     }
 
+    /** Two graphs that refer to each other: each is read, but not once more within itself. */
+    @GameTest(template = "empty")
+    @PrefixGameTestTemplate(false)
+    public static void externalSubgraphsInACircle(GameTestHelper helper) {
+        var provider = helper.getLevel().registryAccess();
+        var first = new FilePath("test/circle_a.tag");
+        var second = new FilePath("test/circle_b.tag");
+        var saved = new java.util.HashMap<Object, net.minecraft.nbt.CompoundTag>();
+        for (var path : java.util.List.of(first, second)) {
+            var graph = new TestGraph();
+            graph.graphModel.createVariable("in", int.class, 0, VariableKind.INPUT);
+            graph.graphModel.createNodeWithType(SubgraphNodeModel.class, "other", new Vector2f(0, 0), null,
+                    n -> n.setExternalSubgraph(path == first ? second : first), SpawnFlags.DEFAULT);
+            saved.put(path, graph.graphModel.serializeNBT(provider));
+        }
+        var resolver = new IGraphReferenceResolver[1];
+        resolver[0] = path -> {
+            var graph = new TestGraph();
+            graph.graphModel.setReferenceResolver(resolver[0]);
+            graph.graphModel.deserializeNBT(provider, saved.get(path));
+            graph.graphModel.setReferenceResolver(resolver[0]);
+            return graph;
+        };
+        com.lowdragmc.lowdraglib2.nodegraphtookit.model.graph.GraphModel model = resolver[0].resolve(first).graphModel;
+        int depth = 0;
+        for (; model != null && depth < 10; depth++) {
+            model = model.getNodeModels().stream().filter(SubgraphNodeModel.class::isInstance)
+                    .findFirst().map(node -> ((SubgraphNodeModel) node).getSubgraphModel()).orElse(null);
+        }
+        // the one at hand, the other within it, the first once more
+        assertEq(helper, "how far down it goes", 3, depth);
+        helper.succeed();
+    }
+
     // ------------------------------------------------------------------
     // 3. Variable modifier changes drive outer port direction
     // ------------------------------------------------------------------
@@ -511,6 +545,25 @@ public class GraphSubgraphTest {
     // ------------------------------------------------------------------
     // 8b. Heterogeneous selection: wires ignored; placemats + stickynotes moved into subgraph
     // ------------------------------------------------------------------
+    @GameTest(template = "empty")
+    @PrefixGameTestTemplate(false)
+    public static void extractJoinsWiresOfTheSameValue(GameTestHelper helper) {
+        var gm = new TestGraph().graphModel;
+        var floatType = com.lowdragmc.lowdraglib2.nodegraphtookit.api.type.TypeHandleHelpers.fromType(Float.class);
+        var constant = (com.lowdragmc.lowdraglib2.nodegraphtookit.model.node.ConstantNodeModel)
+                gm.createConstantNode("c", new org.joml.Vector2f(), floatType, 1f).getNodeModel();
+        var add = gm.createNodeModel(new TestAddNode(), new org.joml.Vector2f(200, 0));
+        gm.createWire(add.getInputsById().get("in1"), constant.getOutputPort());
+        gm.createWire(add.getInputsById().get("in2"), constant.getOutputPort());
+
+        var subNode = gm.extractSelectionToLocalSubgraph(java.util.List.of(add), helper.getLevel().registryAccess());
+        if (subNode == null) { helper.fail("extract returned null"); return; }
+        assertEq(helper, "subNode inputs", 1, subNode.getInputsById().size());
+        assertEq(helper, "wires outside", 1, countNonNull(gm.getWireModels()));
+        assertEq(helper, "wires inside", 2, countNonNull(gm.getLocalSubGraphs().get(0).getWireModels()));
+        helper.succeed();
+    }
+
     @GameTest(template = "empty")
     @PrefixGameTestTemplate(false)
     public static void extractAcceptsPlacematAndStickyNote(GameTestHelper helper) {

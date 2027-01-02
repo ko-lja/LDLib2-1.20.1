@@ -11,6 +11,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.Dialog;
 import com.lowdragmc.lowdraglib2.gui.ui.event.CommandEvents;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvent;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.lowdragmc.lowdraglib2.gui.ui.utils.CostlyCheck;
 import com.lowdragmc.lowdraglib2.gui.ui.utils.IHistoryStack;
 import com.lowdragmc.lowdraglib2.nodegraphtookit.api.graph.Graph;
 import com.lowdragmc.lowdraglib2.nodegraphtookit.gui.GraphBreadcrumb;
@@ -45,14 +46,10 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
     private final GraphBreadcrumb breadcrumb = new GraphBreadcrumb();
 
     // runtime
-    private boolean isDirty;
     @Nullable @Getter
     private Graph graph;
     @Nullable @Getter
     private Consumer<CompoundTag> onSaved;
-    /** The graph NBT captured at load/save time — used to detect dirtiness by comparison. */
-    @Nullable
-    private CompoundTag savedTag;
     // todo move to history stack
     private IHistoryStack.HistoryItem savedHistoryPoint;
     /**
@@ -72,6 +69,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
     private boolean readOnly = false;
     /** Subgraph navigation stack. Bottom entry is always the root level. */
     private final Deque<Level> levelStack = new ArrayDeque<>();
+    private final CostlyCheck changeCheck = new CostlyCheck();
     /**
      * Set while we're driving our own save → broadcast. Lets us ignore our own
      * {@link #onExternalGraphSaved} callback so we don't pointlessly self-reload (and lose
@@ -92,7 +90,9 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         @Nullable final IResourcePath externalPath;
         /** Live Graph instance held by an external-dive level; {@code null} for root / local-dive. */
         @Nullable final Graph graphRef;
-        @Nullable CompoundTag levelSavedTag;
+        /** Its graph as it was loaded or saved last, which tells whether it has been changed. */
+        @Nullable CompoundTag savedTag;
+        boolean dirty;
         /**
          * Custom save routing for this level, overriding the root resolver. Needed when the dive
          * target lives in a DIFFERENT resource library than the root graph (the root resolver's
@@ -136,7 +136,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         addEventListener(UIEvents.VALIDATE_COMMAND, this::onValidateCommand);
         addEventListener(UIEvents.EXECUTE_COMMAND, this::onExecuteCommand);
         dynamicName = () -> Component.translatable(getName());
-        breadcrumb.setOnJump(this::popToLevel);
+        breadcrumb.setOnJump(this::leaveToLevel);
         levelStack.push(new Level(graphView, Component.translatable("graph.breadcrumb.root"), null, null));
         attachOverlayToHeader(graphView);
         addChildren(graphView);
@@ -164,7 +164,8 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         // different statement from "this resource is not yours to save".
         saveButton.setDisplay(!readOnly);
         if (readOnly) {
-            clearDirty();
+            levelStack.forEach(level -> level.dirty = false);
+            refreshSaveButton();
         }
         return this;
     }
@@ -187,12 +188,32 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         return levelStack.peek();
     }
 
+    /** The level that is saved when the current one is: a subgraph within a graph is saved along with that. */
+    private Level getSavedLevel() {
+        for (var level : levelStack) {
+            if (level.graphRef != null) return level;
+        }
+        return levelStack.getLast();
+    }
+
+    private boolean isRoot(Level level) {
+        return level == levelStack.getLast();
+    }
+
     /**
      * Pushes a new GraphView showing the inner graph of {@code subNode}. The previous level stays
      * in memory (history + viewport preserved) but is detached from the DOM.
      */
     public void enterSubgraph(SubgraphNodeModel subNode) {
         if (subNode == null) return;
+        // a graph that is open already, further out, is gone back to: two of it would overwrite each other
+        if (subNode.getKind() == SubgraphNodeModel.Kind.EXTERNAL && subNode.getExternalPath() != null) {
+            for (var open : levelStack) {
+                if (!subNode.getExternalPath().equals(isRoot(open) ? rootPath : open.externalPath)) continue;
+                leaveToLevel(depthOf(open));
+                return;
+            }
+        }
         var innerModel = subNode.getSubgraphModel();
         if (!(innerModel instanceof CustomGraphModelImpl custom)) {
             LDLib2.LOGGER.warn("Cannot enter subgraph — inner graph is not resolvable.");
@@ -200,6 +221,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         }
         var innerGraph = custom.getGraph();
         if (innerGraph == null) return;
+        findChanges();
 
         // Detach old top
         removeChild(getCurrentView());
@@ -224,7 +246,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         newView.setReadOnly(readOnly);
         newView.loadGraph(innerGraph);
         if (externalPath != null) {
-            level.levelSavedTag = serializeLevelGraph(level);
+            level.savedTag = serialize(level);
         }
         refreshBreadcrumb();
         refreshSaveButton();
@@ -241,6 +263,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
                                    @Nullable Supplier<? extends GraphView> viewFactory,
                                    BiConsumer<IResourcePath, CompoundTag> saveHandler) {
         if (innerGraph == null || externalPath == null) return;
+        findChanges();
 
         removeChild(getCurrentView());
 
@@ -257,14 +280,50 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         addChildren(newView);
         newView.setReadOnly(readOnly);
         newView.loadGraph(innerGraph);
-        level.levelSavedTag = serializeLevelGraph(level);
+        level.savedTag = serialize(level);
         refreshBreadcrumb();
         refreshSaveButton();
     }
 
+    /** Has the user decide about changes to the graphs that {@link #popToLevel} would leave. */
+    public void leaveToLevel(int level) {
+        var left = changedLevels().stream().filter(changed -> !isRoot(changed) && depthOf(changed) > level).toList();
+        if (left.isEmpty() || getModularUI() == null) {
+            popToLevel(level);
+            return;
+        }
+        Dialog.showCancelableCheck("Dialog.notify", "view.save_before_leave.info", save -> {
+            left.forEach(save ? this::save : this::revert);
+            popToLevel(level);
+        }, Runnables.doNothing()).show(getModularUI());
+    }
+
+    private int depthOf(Level level) {
+        return levelStack.size() - 1 - new ArrayList<>(levelStack).indexOf(level);
+    }
+
+    /** Those with a graph of their own that is not as it was saved, the innermost first. */
+    private List<Level> changedLevels() {
+        if (readOnly) return List.of();
+        return levelStack.stream().filter(level -> level.graphRef != null || isRoot(level) && graph != null)
+                .filter(level -> level.dirty || !serialize(level).equals(level.savedTag)).toList();
+    }
+
+    /** {@link #screenTick} only looks at the level that is open, and not at every tick. */
+    private void findChanges() {
+        changedLevels().forEach(level -> level.dirty = true);
+    }
+
+    private void revert(Level level) {
+        if (level.graphRef != null && level.savedTag != null) {
+            level.graphRef.graphModel.deserializeNBT(Platform.getFrozenRegistry(), level.savedTag);
+        }
+        level.dirty = false;
+    }
+
     /**
      * Pops the navigation stack down to {@code level} (0 = root). No-op if already at that level.
-     * Popped levels are discarded (their HistoryStack with them).
+     * Popped levels are discarded (their HistoryStack with them), saved or not: see {@link #leaveToLevel}.
      */
     public void popToLevel(int level) {
         if (level < 0) level = 0;
@@ -304,7 +363,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         SubgraphRegistry.INSTANCE.register(graph.graphModel);
         SubgraphRegistry.INSTANCE.registerListener(this);
         refreshBreadcrumb();
-        this.savedTag = serializeGraph();
+        levelStack.getLast().savedTag = serializeGraph();
         refreshSaveButton();
         return this;
     }
@@ -314,9 +373,8 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         return graph.graphModel.serializeNBT(Platform.getFrozenRegistry());
     }
 
-    private CompoundTag serializeLevelGraph(Level level) {
-        if (level.graphRef == null) return new CompoundTag();
-        return level.graphRef.graphModel.serializeNBT(Platform.getFrozenRegistry());
+    private CompoundTag serialize(Level level) {
+        return level.graphRef == null ? serializeGraph() : level.graphRef.graphModel.serializeNBT(Platform.getFrozenRegistry());
     }
 
     public GraphEditorView clear() {
@@ -336,62 +394,63 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         // Nothing on a read-only graph can change, so a "dirty" state here would only be a false
         // asterisk on the tab and a save prompt on close for edits that never happened.
         if (readOnly) return;
-        isDirty = true;
-        saveButton.setActive(true);
+        getSavedLevel().dirty = true;
+        refreshSaveButton();
     }
 
     public void clearDirty() {
-        isDirty = false;
-        saveButton.setActive(false);
+        getSavedLevel().dirty = false;
+        refreshSaveButton();
     }
 
     /**
-     * Saves the <em>current</em> level. For root / local-dive levels, that's the root graph via
-     * the {@link #onSaved} callback. For an external-dive level, the level's own graph is written
-     * back through the {@link IGraphReferenceResolver#save resolver}.
+     * Saves the graphs that have been changed, of all levels: the root graph via the {@link #onSaved} callback, that of
+     * an external dive through the {@link IGraphReferenceResolver#save resolver}. A local dive is part of the graph
+     * around it. If there is no change, the graph of the current level is saved as it is.
      */
     public void notifySaved() {
         if (readOnly) return;
+        var changed = changedLevels();
+        if (changed.isEmpty()) save(getSavedLevel());
+        else changed.forEach(this::save);
+    }
+
+    private void save(Level level) {
         isSavingSelf = true;
         try {
-            var level = getCurrentLevel();
-            if (level.externalPath != null && level.graphRef != null) {
-                var tag = serializeLevelGraph(level);
+            if (level.graphRef != null) {
+                var tag = serialize(level);
                 if (level.saveHandler != null) {
                     // cross-library dive (enterExternalGraph): route around the root resolver
-                    level.saveHandler.accept(level.externalPath, tag);
+                    level.saveHandler.accept(level.externalPath, level.view.toSave(tag.copy()));
                 } else {
                     var resolver = graph != null ? graph.graphModel.getReferenceResolver() : null;
                     if (resolver == null) {
                         LDLib2.LOGGER.warn("Cannot save external subgraph at {}: no resolver bound.", level.externalPath);
                         return;
                     }
-                    resolver.save(level.externalPath, tag);
+                    resolver.save(level.externalPath, level.view.toSave(tag.copy()));
                 }
-                level.levelSavedTag = tag;
-                clearDirty();
-                return;
+                level.savedTag = tag;
+            } else {
+                if (graph != null && onSaved != null) {
+                    onSaved.accept(graphView.toSave(serializeGraph()));
+                }
+                level.savedTag = serializeGraph();
             }
-            // root / local-dive save path
-            if (graph != null && onSaved != null) {
-                onSaved.accept(serializeGraph());
-            }
-            this.savedTag = serializeGraph();
-            clearDirty();
+            level.dirty = false;
+            refreshSaveButton();
         } finally {
             isSavingSelf = false;
         }
     }
 
-    /**
-     * Refreshes the save button's active/inactive state for the current level's dirty status.
-     * A level switch doesn't change dirtiness, just resets which graph we're comparing against.
-     */
+    private boolean hasChanges() {
+        return levelStack.stream().anyMatch(level -> level.dirty);
+    }
+
     private void refreshSaveButton() {
-        // simplest: keep current isDirty for root; for external dive, recompute against levelSavedTag
-        // (the screenTick auto-detect path keeps this fresh).
-        if (isDirty) markAsDirty();
-        else clearDirty();
+        saveButton.setActive(hasChanges());
     }
 
     private boolean canUndo() {
@@ -457,30 +516,16 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
     @Override
     public void screenTick() {
         super.screenTick();
-        // Auto-detect dirtiness: compare the current level's graph serialization against its
-        // last-saved snapshot. Brute-force comparison; can be optimized later if it shows up.
-        if (!isDirty && !readOnly) {
-            var mui = getModularUI();
-            if (mui != null && (mui.getTickCounter() & 20) == 0) {
-                var level = getCurrentLevel();
-                if (level.externalPath != null && level.graphRef != null) {
-                    var tag = serializeLevelGraph(level);
-                    if (level.levelSavedTag == null || !tag.equals(level.levelSavedTag)) {
-                        markAsDirty();
-                    }
-                } else if (graph != null) {
-                    if (!serializeGraph().equals(savedTag)) {
-                        markAsDirty();
-                    }
-                }
-            }
-        }
+        var level = getSavedLevel();
+        var mui = getModularUI();
+        if (level.dirty || readOnly || graph == null || mui == null) return;
+        if (changeCheck.run(mui, () -> !serialize(level).equals(level.savedTag))) markAsDirty();
     }
 
     @Override
     protected Component getViewName() {
         var viewName = super.getViewName();
-        if (isDirty) {
+        if (hasChanges()) {
             return viewName.copy().append(" *");
         }
         return viewName;
@@ -488,18 +533,17 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
 
     @Override
     protected void onClose() {
-        if (isDirty) {
-            Dialog.showCancelableCheck("Dialog.notify", "view.save_before_close.info", save -> {
-                if (isCanRemove()) {
-                    if (save) {
-                        notifySaved();
-                    }
-                    removeSelf();
-                }
-            }, Runnables.doNothing()).show(getModularUI());
-        } else {
+        var changed = changedLevels();
+        if (changed.isEmpty()) {
             removeSelf();
+            return;
         }
+        Dialog.showCancelableCheck("Dialog.notify", "view.save_before_close.info", save -> {
+            if (!isCanRemove()) return;
+            if (save) notifySaved();
+            else changed.forEach(this::revert);
+            removeSelf();
+        }, Runnables.doNothing()).show(getModularUI());
     }
 
     // ---------------- SubgraphRegistry.Listener ----------------
@@ -514,7 +558,7 @@ public class GraphEditorView extends View implements SubgraphRegistry.Listener {
         if (isSavingSelf) return; // ignore our own broadcast
         if (path == null || rootPath == null || graph == null) return;
         if (!path.equals(rootPath)) return;
-        if (isDirty) {
+        if (!changedLevels().isEmpty()) {
             LDLib2.LOGGER.warn(
                     "External save for {} arrived but this editor has unsaved changes — skipping reload.",
                     path);
